@@ -6,6 +6,7 @@ Constructors validate, and JSON round-trips to an equal object.
 """
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import MISSING, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
@@ -203,6 +204,9 @@ class SitePlan(_Record):
     ``v``; it need not be symmetric. ``dfs_non_occupancy_until`` maps a 5 GHz
     subchannel to the end of its radar non-occupancy period. Radios are kept in
     natural ID order, so input order never matters.
+
+    ``ap_coordinates_m`` optionally places APs at ``(x_m, y_m, floor)``. It is
+    left out of the JSON when empty.
     """
 
     site_id: str
@@ -211,6 +215,7 @@ class SitePlan(_Record):
     measured_rssi_qdbm: Mapping[tuple[str, str], int] = field(default_factory=dict)
     dfs_non_occupancy_until: Mapping[int, datetime] = field(default_factory=dict)
     sku: str = "default"
+    ap_coordinates_m: Mapping[str, tuple[float, float, int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _identifier(self.site_id, "site_id")
@@ -237,11 +242,21 @@ class SitePlan(_Record):
             blocked[subchannel] = utc(until, "dfs_non_occupancy_until value")
         _set(self, "dfs_non_occupancy_until", MappingProxyType(blocked))
 
+        places = _mapping(self.ap_coordinates_m, "ap_coordinates_m")
+        for ap_id, place in places.items():
+            _identifier(ap_id, "ap_coordinates_m key")
+            if not isinstance(place, tuple) or len(place) != 3:
+                raise ValueError("ap_coordinates_m values must be (x_m, y_m, floor)")
+            x, y, floor = place
+            _integer(floor, "floor")
+            places[ap_id] = (_meters(x), _meters(y), floor)
+        _set(self, "ap_coordinates_m", MappingProxyType(places))
+
     def to_dict(self) -> dict[str, Any]:
         rssi: dict[str, dict[str, int]] = {}
         for (source, target), value in sorted(self.measured_rssi_qdbm.items()):
             rssi.setdefault(source, {})[target] = value
-        return {
+        data: dict[str, Any] = {
             "site_id": self.site_id,
             "region": self.region,
             "radios": [radio.to_dict() for radio in self.radios],
@@ -252,6 +267,11 @@ class SitePlan(_Record):
             },
             "sku": self.sku,
         }
+        if self.ap_coordinates_m:
+            data["ap_coordinates_m"] = {
+                ap_id: list(place) for ap_id, place in sorted(self.ap_coordinates_m.items())
+            }
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "SitePlan":
@@ -272,6 +292,13 @@ class SitePlan(_Record):
             lambda v, n: {
                 _subchannel_from_json(key, n): _datetime_from_json(until, n)
                 for key, until in _mapping(v, n).items()
+            },
+        )
+        _convert(
+            values,
+            "ap_coordinates_m",
+            lambda v, n: {
+                ap_id: tuple(_list(place, n)) for ap_id, place in _mapping(v, n).items()
             },
         )
         return cls(**values)
@@ -409,6 +436,13 @@ def _optional_integer(value: Any, name: str) -> None:
 def _boolean(value: Any, name: str) -> None:
     if type(value) is not bool:
         raise ValueError(f"{name} must be a boolean")
+
+
+def _meters(value: Any) -> float:
+    """One coordinate as a float, so that 5, 5.0 and -0.0 have a single spelling."""
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("AP coordinates must be finite numbers")
+    return float(value) + 0.0
 
 
 def _identifier(value: Any, name: str) -> None:

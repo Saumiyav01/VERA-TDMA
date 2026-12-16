@@ -1,4 +1,4 @@
-"""The single coordinate loader for JSON and CSV files.
+"""Loaders for coordinate files, RSSI matrices and RRM site files.
 
 Coordinates are parsed as ``Decimal`` and kept as exact fractions next to their
 float values, so binary rounding never changes what the user wrote.
@@ -9,17 +9,22 @@ import json
 import math
 import warnings
 from collections import defaultdict
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from ..core.node import Node, exact_value
 from ..ordering import natural_sort_key
+from ..rrm.model import SitePlan
 
 
 class CoordinateLoadError(ValueError):
     """Raised when a coordinate file is malformed or contains invalid nodes."""
+
+
+class SiteLoadError(ValueError):
+    """Raised when an RSSI matrix or a site file is malformed."""
 
 
 class CoLocatedNodesWarning(UserWarning):
@@ -85,6 +90,112 @@ def load_cli_coordinates(path: str | Path) -> list[Node]:
     if not nodes:
         raise CoordinateLoadError("input must contain at least one node")
     return nodes
+
+
+# Received power outside this range is a unit mix-up, not a measurement.
+PLAUSIBLE_RSSI_DBM = (-150, 30)
+
+
+def load_rssi_matrix(path: str | Path) -> dict[tuple[str, str], int]:
+    """Load neighbor reports as ``{(source, receiver): quarter-dBm}``.
+
+    The unit is always named in the file, because ``-82`` could be either:
+
+    * JSON: ``{"unit": "dbm", "rssi": {source: {receiver: value}}}``, where the
+      unit is ``dbm`` or ``qdbm``;
+    * CSV (file names ending in ``.csv``): the header ``source,receiver,rssi_dbm``
+      or ``source,receiver,rssi_qdbm``.
+
+    Values in dBm may have decimals and go to the nearest quarter-dBm, halves to
+    the stronger side. Values in quarter-dBm must be integers.
+    """
+    rssi_path = Path(path)
+    try:
+        if rssi_path.suffix.lower() == ".csv":
+            unit, rows = _read_rssi_csv(rssi_path)
+        else:
+            unit, rows = _read_rssi_json(rssi_path)
+        matrix: dict[tuple[str, str], int] = {}
+        for source, receiver, value in rows:
+            for radio_id in (source, receiver):
+                if not radio_id or radio_id != radio_id.strip():
+                    raise SiteLoadError(f"invalid radio identifier {radio_id!r}")
+            if source == receiver:
+                raise SiteLoadError(f"radio {source!r} cannot report itself")
+            if (source, receiver) in matrix:
+                raise SiteLoadError(f"duplicate entry for {source!r} heard by {receiver!r}")
+            matrix[source, receiver] = _quarter_dbm(value, unit)
+        return matrix
+    except (OSError, ValueError, InvalidOperation, RecursionError, csv.Error) as exc:
+        raise SiteLoadError(f"could not load RSSI matrix '{rssi_path}': {exc}") from exc
+
+
+def load_site_plan(path: str | Path) -> SitePlan:
+    """Load a site file in the JSON form of :meth:`SitePlan.to_json`."""
+    site_path = Path(path)
+    try:
+        with site_path.open("r", encoding="utf-8-sig") as site_file:
+            return SitePlan.from_dict(json.load(site_file, object_pairs_hook=_unique_keys))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise SiteLoadError(f"could not load site file '{site_path}': {exc}") from exc
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise SiteLoadError("an object repeats a key")
+    return result
+
+
+def _read_rssi_json(path: Path) -> tuple[str, list[tuple[str, str, Any]]]:
+    with path.open("r", encoding="utf-8-sig") as rssi_file:
+        data = json.load(rssi_file, object_pairs_hook=_unique_keys, parse_float=Decimal)
+    if not isinstance(data, dict) or set(data) != {"unit", "rssi"}:
+        raise SiteLoadError("the file must be an object with exactly unit and rssi")
+    if data["unit"] not in ("dbm", "qdbm"):
+        raise SiteLoadError("unit must be 'dbm' or 'qdbm'")
+    table = data["rssi"]
+    if not isinstance(table, dict) or not all(isinstance(row, dict) for row in table.values()):
+        raise SiteLoadError("rssi must map each source to an object of receivers")
+    return data["unit"], [
+        (source, receiver, value)
+        for source, row in table.items()
+        for receiver, value in row.items()
+    ]
+
+
+def _read_rssi_csv(path: Path) -> tuple[str, list[tuple[str, str, Any]]]:
+    with path.open("r", encoding="utf-8-sig", newline="") as rssi_file:
+        reader = csv.reader(rssi_file)
+        header = next(reader, [])
+        if header not in (
+            ["source", "receiver", "rssi_dbm"],
+            ["source", "receiver", "rssi_qdbm"],
+        ):
+            raise SiteLoadError(
+                "CSV header must be source,receiver,rssi_dbm or source,receiver,rssi_qdbm"
+            )
+        rows: list[tuple[str, str, Any]] = []
+        for row in reader:
+            if not row:
+                continue
+            if len(row) != 3:
+                raise SiteLoadError(f"invalid CSV row at line {reader.line_num}")
+            rows.append((row[0], row[1], Decimal(row[2])))
+    return header[2].removeprefix("rssi_"), rows
+
+
+def _quarter_dbm(value: Any, unit: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
+        raise SiteLoadError(f"RSSI {value!r} is not a number")
+    exact = Decimal(value)
+    low, high = PLAUSIBLE_RSSI_DBM
+    scale = 4 if unit == "dbm" else 1
+    if not exact.is_finite() or not low * 4 <= exact * scale <= high * 4:
+        raise SiteLoadError(f"RSSI {value} {unit} is outside {low} to {high} dBm")
+    if unit == "qdbm" and exact != exact.to_integral_value():
+        raise SiteLoadError(f"RSSI {value} qdbm must be an integer")
+    return int((exact * scale + Decimal("0.5")).to_integral_value(ROUND_FLOOR))
 
 
 def _read_json(path: Path) -> list[tuple[str, Any]]:
