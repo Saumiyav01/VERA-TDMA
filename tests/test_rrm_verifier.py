@@ -303,6 +303,10 @@ def test_width_reward_and_churn():
         result = verify([radio(band="6g")], [option("6g", width, 1)], weights)
         assert result.width_reward_milli == 100 * doublings
         assert result.cost_milli == -100 * doublings
+    punctured = verify(
+        [radio(can_puncture=True)], [option("5g", 80, 36, punctured=[48])], replace(weights, beta_milli={"2g4": 0, "5g": 1000, "6g": 0})
+    )
+    assert punctured.width_reward_milli == 1585  # 60 MHz in use, not 80
     live = option("5g", 80, 36)
     for chosen, churn in ((live, 0), (option("5g", 80, 40), 7), (option("5g", 80, 149), 7)):
         result = verify([radio(live_option=live)], [chosen], weights)
@@ -377,11 +381,12 @@ def test_site_that_cannot_be_evaluated_is_an_error():
 def brute_force_cost(site, plan, weights):
     """The cost written out channel by channel, without the verifier's helpers."""
     graph = build_interference(site)
-    rungs = {20: 0, 40: 1, 80: 2, 160: 3, 320: 4}
     total = 0
     for v in site.radios:
         mine = plan[v.radio_id]
-        total -= weights.beta_milli[v.band] * rungs[mine.width_mhz]
+        total -= round(
+            weights.beta_milli[v.band] * math.log2(len(mine.subchannels) - len(mine.punctured))
+        )
         if v.live_option is not None and v.live_option != mine:
             total += weights.lambda_v_milli
         in_use = [s for s in mine.subchannels if s not in mine.punctured]

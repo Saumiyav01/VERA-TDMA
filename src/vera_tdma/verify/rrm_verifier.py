@@ -10,6 +10,8 @@ distance filter.
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from functools import lru_cache
 from itertools import combinations
 
 from ..rrm.channels import ChannelTable, load_channel_table, load_isolation_table
@@ -106,8 +108,8 @@ def verify_rrm_plan(
     reward = churn = 0
     for radio in site.radios:
         option = usable[radio.radio_id]
-        doublings = {20: 0, 40: 1, 80: 2, 160: 3, 320: 4}[option.width_mhz]
-        reward += weights.beta_milli[radio.band] * doublings
+        active = len(option.subchannels - option.punctured)
+        reward += _width_reward(weights.beta_milli[radio.band], active)
         live = radio.live_option
         if live is not None and live.sort_key != option.sort_key:
             churn += weights.lambda_v_milli
@@ -118,6 +120,14 @@ def verify_rrm_plan(
         churn_milli=churn,
         radio_loss_milli=losses,
     )
+
+
+@lru_cache(maxsize=4096)
+def _width_reward(beta_milli: int, active_subchannels: int) -> int:
+    """``beta * log2(active subchannels)``; punctured ones earn nothing."""
+    with localcontext(Context(prec=40)):
+        doublings = Decimal(active_subchannels).ln() / Decimal(2).ln()
+        return int((beta_milli * doublings).to_integral_value(ROUND_HALF_EVEN))
 
 
 def _violation(code: str, radio: Radio, message: str, **details: object) -> Violation:

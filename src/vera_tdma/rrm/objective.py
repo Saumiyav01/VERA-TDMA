@@ -9,9 +9,11 @@ therefore be too cautious, but it never underestimates interference. Reported
 costs always come from ``verify.rrm_verifier``.
 """
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, get_args
+from functools import lru_cache
+from typing import Any
 
 from .interference import (
     DEFAULT_PATH_LOSS,
@@ -21,14 +23,19 @@ from .interference import (
 )
 from .model import ChannelOption, Radio, RrmWeights, SitePlan, WidthMhz
 
-__all__ = ["SCALE", "RrmObjectiveModel", "RrmWeights", "width_doublings"]
+__all__ = ["SCALE", "RrmObjectiveModel", "RrmWeights", "width_reward_milli"]
 
 SCALE = 1000  # every coefficient is in thousandths
 
 
-def width_doublings(width_mhz: int) -> int:
-    """``log2(width / 20)`` exactly: 0, 1, 2, 3, 4 for 20 to 320 MHz."""
-    return (width_mhz // 20).bit_length() - 1
+@lru_cache(maxsize=4096)
+def width_reward_milli(beta_milli: int, active_subchannels: int) -> int:
+    """``beta * log2(active subchannels)``, to the nearest milli.
+
+    Punctured subchannels earn nothing, so puncturing only pays where it avoids
+    interference. With ``beta`` 1000, 80 MHz earns 2000, and 1585 once punctured.
+    """
+    return round(beta_milli * math.log2(active_subchannels))
 
 
 @dataclass(frozen=True)
@@ -88,7 +95,8 @@ class RrmObjectiveModel:
         """Cost of one radio's choice alone: churn minus width reward."""
         live = self.radios[radio_id].live_option
         moved = live is not None and option.sort_key != live.sort_key
-        reward = self.weights.beta_milli[option.band] * width_doublings(option.width_mhz)
+        active = len(option.subchannels) - len(option.punctured)
+        reward = width_reward_milli(self.weights.beta_milli[option.band], active)
         return moved * self.weights.lambda_v_milli - reward
 
     def cost_milli(self, assignment: Mapping[str, ChannelOption]) -> int:
@@ -107,6 +115,6 @@ class RrmObjectiveModel:
             "unit": "20 MHz-equivalent airtime",
             "weights": self.weights.to_dict(),
             "weights_calibrated": False,
-            "width_doublings": {str(w): width_doublings(w) for w in get_args(WidthMhz)},
+            "width_reward": "round(beta_milli * log2(active 20 MHz subchannels))",
             "interference": self.interference.metadata(),
         }

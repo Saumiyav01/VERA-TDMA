@@ -13,7 +13,7 @@ import pytest
 from vera_tdma.core.manifest import canonical_sha256
 from vera_tdma.rrm.channels import allowed_options, load_channel_table
 from vera_tdma.rrm.model import Radio, RrmWeights, SitePlan
-from vera_tdma.rrm.objective import RrmObjectiveModel, width_doublings
+from vera_tdma.rrm.objective import RrmObjectiveModel, width_reward_milli
 from vera_tdma.verify.rrm_verifier import verify_rrm_plan
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
@@ -136,7 +136,8 @@ def test_a_negative_coefficient_is_refused(change):
 
 
 def test_width_reward_steps():
-    assert [width_doublings(w) for w in (20, 40, 80, 160, 320)] == [0, 1, 2, 3, 4]
+    assert [width_reward_milli(1000, n) for n in (1, 2, 4, 8, 16)] == [0, 1000, 2000, 3000, 4000]
+    assert width_reward_milli(1000, 3) == 1585
     model = RrmObjectiveModel.build(pair_site(False), WEIGHTS)
     assert [model.option_milli("v", option(w, 36)) for w in (20, 40, 80, 160)] == [
         0,
@@ -144,6 +145,20 @@ def test_width_reward_steps():
         -100,
         -150,
     ]
+
+
+def test_puncturing_costs_reward_and_both_implementations_agree():
+    punctured = {
+        len(o.subchannels - o.punctured): o for band in ("5g", "6g") for o in US.options[band]
+    }
+    assert sorted(punctured) == [1, 2, 3, 4, 6, 7, 8, 10, 12, 14, 16]
+    for beta in (1, 7, 499, 500, 1000, 1001, 123_457):
+        weights = RrmWeights({"2g4": 0, "5g": beta, "6g": beta}, lambda_v_milli=0)
+        for active, chosen in punctured.items():
+            radio = Radio("r", "ap", chosen.band, 40, can_puncture=True)
+            site = SitePlan("s", "US", (radio,))
+            ours, exact = both_costs(site, {"r": chosen}, weights)
+            assert ours == exact == -width_reward_milli(beta, active)
 
 
 # --- Churn ----------------------------------------------------------------

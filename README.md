@@ -11,9 +11,10 @@ verifier has approved it. It has two parts:
 | **RRM** (radio resource management) | Plans channel, width and power mode for Wi-Fi 7 access points at 2.4, 5 and 6 GHz | In development, Python only |
 
 What RRM has today: the data model, US channel rules, the interference engine,
-the independent plan verifier, the cost function and synthetic test sites. Its
-solver and `rrm` command are still to come, as are the Wi-Fi 8 (802.11bn) coordination proposals. EMANE
-integration is not implemented. The full design is in
+the independent plan verifier, the cost function, the solvers and synthetic test
+sites. Its publication gate and `rrm` command are still to come, as are the Wi-Fi 8
+(802.11bn) coordination proposals. EMANE integration is not implemented. The full
+design is in
 [docs/VERA_RRM_PROPOSAL_v2.md](docs/VERA_RRM_PROPOSAL_v2.md).
 
 Shared principles:
@@ -47,7 +48,7 @@ SciPy) speeds up neighbor search, `cpsat` (OR-Tools) adds the CP-SAT solver, and
 | `src/vera_tdma/core/` | Node IDs, graphs, manifest and publication gate |
 | `src/vera_tdma/tdma/`, `scheduling/`, `optimization/` | Range decisions, DSATUR, class elimination, Kempe chains and exact solvers |
 | `src/vera_tdma/verify/` | The independent TDMA and RRM verifiers; a test forbids them to import solver code |
-| `src/vera_tdma/rrm/` | RRM data model, channel tables (`data/`), interference engine and cost function |
+| `src/vera_tdma/rrm/` | RRM data model, channel tables (`data/`), interference engine, cost function and solvers |
 | `src/vera_tdma/io/` | Loaders for coordinates, RSSI matrices and site files |
 | `benchmarks/` | Scaling benchmark with its log, and RRM site generators |
 | `experiments/` | TDMA topology families and the frozen-baseline generator |
@@ -203,7 +204,9 @@ There is no `rrm` command yet. These modules are ready to use from Python:
 | `vera_tdma.rrm.model` | Validated, immutable `SitePlan`, `Radio`, `ChannelOption`, `AfcGrant` and `PlanResult`, with exact JSON round trips |
 | `vera_tdma.rrm.channels` | US channels, bonding blocks, 802.11be puncturing patterns, and the options a radio may use now (`allowed_options`) |
 | `vera_tdma.rrm.interference` | The airtime each radio can cost another, from measured RSSI or path loss |
-| `vera_tdma.rrm.objective` | The integer cost a solver will minimize; never below the verifier's exact cost |
+| `vera_tdma.rrm.objective` | The integer cost the solvers minimize; never below the verifier's exact cost |
+| `vera_tdma.rrm.solvers.heuristic` | `solve_heuristic`: greedy construction, then tabu search |
+| `vera_tdma.rrm.solvers.cpsat_rrm` | `solve_rrm`: the heuristic, then CP-SAT on the whole site (up to 25 radios) or on neighborhoods |
 | `vera_tdma.verify.rrm_verifier` | `verify_rrm_plan`: every rule violation in a plan, and its exact cost |
 | `vera_tdma.io.loaders` | `load_site_plan` and `load_rssi_matrix` |
 | `benchmarks/generators.py` | Seeded sites: `multi_floor_office`, `auditorium`, `warehouse`, `mixed_eirp_duty` |
@@ -229,6 +232,10 @@ print(len(options), "legal options;", len(graph.weights), "directed interference
 `allowed_options` applies the DFS non-occupancy and AFC rules recorded in
 [decision 001](docs/decisions/001-regulatory-channel-rules.md). It does not
 check EIRP limits; `verify_rrm_plan` does.
+
+`solve_rrm` reports `OPTIMAL` only with a proof. A `proven_bound_milli` limits the
+solver's own cost; the verifier's exact cost can be slightly lower, because the
+solver assumes the worst case for radios that cannot puncture.
 
 Not calibrated yet: the 10 dB ramp below each detection threshold is a
 placeholder, as are the default cost weights, and the default chassis isolation
