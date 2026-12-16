@@ -57,7 +57,13 @@ class CommunicationGraphTests(unittest.TestCase):
         self.assertEqual(graph.number_of_edges(), 0)
         self.assertEqual(
             graph.nodes["Node2"],
-            {"x_m": 0.0, "y_m": 0.0, "coordinates_m": (0, 0)},
+            {
+                "x_m": 0.0,
+                "y_m": 0.0,
+                "x_exact": 0,
+                "y_exact": 0,
+                "coordinates_m": (0, 0),
+            },
         )
 
     def test_rejects_duplicate_node_identifiers(self):

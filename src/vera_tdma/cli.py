@@ -1,7 +1,6 @@
 """Production command-line orchestration and reporting."""
 
 import dataclasses
-import hashlib
 import json
 import sys
 import warnings
@@ -14,15 +13,26 @@ from .bounds import frame_length_lower_bound
 from .communication_graph import build_communication_graph
 from .config import AppConfig, ConfigError, OutputConfig, load_config
 from .conflict_graph import build_conflict_graph
-from .coordinates import (
+from .core.gate import (
+    LOWER_BOUND_TRIPWIRE,
+    PUBLISHED,
+    PUBLISHED_BASELINE,
+    TRIPWIRE_EXIT_CODE,
+    WITHHELD,
+    check_lower_bound,
+    gate_baseline,
+    gate_candidate,
+    withhold_for_matrix,
+)
+from .core.manifest import build_manifest, canonical_sha256
+from .core.node import Node
+from .golden import run_golden_tests
+from .io.loaders import (
     CoLocatedNodesWarning,
     CoordinateLoadError,
     ImplausibleCoordinateWarning,
-    Node,
-    make_node,
-    warn_for_implausible_coordinates,
+    load_cli_coordinates,
 )
-from .golden import run_golden_tests
 from .optimization.class_elimination import eliminate_classes
 from .optimization.exact_solver import solve_exact
 from .optimization.kempe import kempe_refine
@@ -36,69 +46,17 @@ from .verification import (
 
 DEFAULT_EXACT_MAX_NODES = 16
 
-PUBLISHED = "PUBLISHED"
-PUBLISHED_BASELINE = "PUBLISHED_BASELINE"
-WITHHELD = "WITHHELD"
-
-
-def load_cli_coordinates(path: str | Path) -> list[Node]:
-    """Load the CLI JSON mapping ``node_id -> [x, y]`` or ``node_id -> {x, y}``."""
-    input_path = Path(path)
-
-    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in result:
-                raise CoordinateLoadError(f"duplicate node identifier in JSON: {key!r}")
-            result[key] = value
-        return result
-
-    try:
-        with input_path.open("r", encoding="utf-8-sig") as input_file:
-            raw = json.load(input_file, object_pairs_hook=unique_object)
-    except OSError as exc:
-        raise CoordinateLoadError(f"could not read input file '{input_path}': {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise CoordinateLoadError(
-            f"could not parse JSON input '{input_path}': {exc}"
-        ) from exc
-
-    if not isinstance(raw, dict):
-        raise CoordinateLoadError("input JSON must be an object mapping node IDs to coordinates")
-    if not raw:
-        raise CoordinateLoadError("input must contain at least one node")
-
-    nodes: list[Node] = []
-    for node_id, coordinate_value in raw.items():
-        if isinstance(coordinate_value, dict):
-            if set(coordinate_value) != {"x", "y"}:
-                raise CoordinateLoadError(
-                    f"coordinates for node {node_id!r} must contain exactly x and y fields"
-                )
-            pair: Any = (coordinate_value["x"], coordinate_value["y"])
-        elif isinstance(coordinate_value, list):
-            pair = coordinate_value
-        else:
-            raise CoordinateLoadError(
-                f"coordinates for node {node_id!r} must be an [x, y] pair "
-                "or an object with x and y fields"
-            )
-        nodes.append(make_node(node_id, pair, allow_numeric_strings=False))
-
-    nodes.sort(key=lambda node: natural_sort_key(node.node_id))
-    coordinate_ids: dict[tuple[float, float], list[str]] = {}
-    for node in nodes:
-        coordinate_ids.setdefault(node.coordinates_m, []).append(node.node_id)
-    for coordinates, identifiers in coordinate_ids.items():
-        if len(identifiers) > 1:
-            warnings.warn(
-                f"nodes {', '.join(identifiers)} share coordinates {coordinates} meters",
-                CoLocatedNodesWarning,
-                stacklevel=2,
-            )
-    warn_for_implausible_coordinates(nodes)
-    return nodes
-
+# Re-exported for callers that import them from here.
+__all__ = [
+    "DEFAULT_EXACT_MAX_NODES",
+    "PUBLISHED",
+    "PUBLISHED_BASELINE",
+    "WITHHELD",
+    "build_result",
+    "format_report",
+    "load_cli_coordinates",
+    "main",
+]
 
 def _verify(
     nodes: Sequence[Node],
@@ -147,7 +105,7 @@ def build_result(
         {"node_id": node.node_id, "x": float(node.x_m), "y": float(node.y_m)}
         for node in ordered_nodes
     ]
-    input_hash = _sha256(canonical_input)
+    input_hash = canonical_sha256(canonical_input)
 
     communication = build_communication_graph(ordered_nodes, range_m, inclusive)
     conflict = build_conflict_graph(communication)
@@ -158,18 +116,9 @@ def build_result(
     class_result = None
     kempe_result = None
     rejected_optimization: dict[str, Any] | None = None
-    published_coloring: dict[str, int] | None = None
-    final_verification = initial_verification
+    decision = gate_baseline(initial_coloring, initial_verification, lower_bound)
 
-    if initial_verification is None:
-        publication_status = WITHHELD
-        publication_detail = "baseline schedule could not be verified; nothing published"
-    elif not initial_verification.valid:
-        publication_status = WITHHELD
-        publication_detail = "baseline schedule failed independent verification; nothing published"
-    else:
-        publication_status = PUBLISHED
-        publication_detail = "optimized schedule passed independent verification"
+    if decision.status != WITHHELD:
         candidate = dict(initial_coloring)
         budget = cfg.scheduling.optimization_time_budget_seconds
         deadline = None if budget is None else monotonic() + budget
@@ -194,16 +143,8 @@ def build_result(
         except (TypeError, ValueError, RuntimeError, ArithmeticError) as exc:
             optimizer_error = f"optimizer raised {type(exc).__name__}: {exc}"
 
-        if candidate_verification is not None and candidate_verification.valid:
-            published_coloring = candidate
-            final_verification = candidate_verification
-        else:
-            published_coloring = dict(initial_coloring)
-            final_verification = initial_verification
-            publication_status = PUBLISHED_BASELINE
-            publication_detail = (
-                "optimized schedule was rejected; verified DSATUR baseline published"
-            )
+        decision = gate_candidate(decision, candidate, candidate_verification, lower_bound)
+        if decision.status == PUBLISHED_BASELINE:
             rejected_optimization = {
                 "reason": optimizer_error
                 or (
@@ -222,47 +163,48 @@ def build_result(
             }
 
     ordered_ids = [node.node_id for node in ordered_nodes]
-    slot_matrix: dict[str, dict[str, int]] = {}
-    schedule_hash: str | None = None
-    if published_coloring is not None:
-        slot_matrix = {
-            str(slot): {
-                node_id: int(published_coloring[node_id] == slot)
-                for node_id in ordered_ids
-            }
-            for slot in sorted(set(published_coloring.values()))
-        }
-        if cfg.validation.check_matrix_consistency:
-            matrix_problems = verify_matrix_consistency(
-                slot_matrix, ordered_ids, published_coloring
-            )
-            if matrix_problems:
-                final_verification = dataclasses.replace(
-                    final_verification,
-                    violations=final_verification.violations + matrix_problems,
-                )
-                published_coloring = None
-                slot_matrix = {}
-                publication_status = WITHHELD
-                publication_detail = "slot matrix is inconsistent with the node-to-slot mapping"
-    if published_coloring is not None:
-        schedule_hash = _sha256([
-            {"node_id": node_id, "slot": published_coloring[node_id]}
-            for node_id in ordered_ids
-        ])
-    published_slots = (
-        len(set(published_coloring.values())) if published_coloring is not None else None
-    )
+    if decision.coloring is not None and cfg.validation.check_matrix_consistency:
+        matrix_problems = verify_matrix_consistency(
+            _slot_matrix(decision.coloring, ordered_ids), ordered_ids, decision.coloring
+        )
+        if matrix_problems:
+            decision = withhold_for_matrix(decision, matrix_problems)
 
     exact_block = _exact_block(
         conflict,
-        published_slots,
+        decision.slots,
         run_exact=run_exact,
         exact_max_nodes=exact_max_nodes,
         timeout_seconds=cfg.exact_solver.timeout_seconds,
         lower_bound=lower_bound,
     )
-    best_lower_bound = max(lower_bound, exact_block.pop("_search_lower_bound", 0))
+    search_lower_bound = exact_block.pop("_search_lower_bound", 0)
+    # The exact search may prove a stronger bound, so the tripwire is re-checked.
+    decision = check_lower_bound(decision, search_lower_bound)
+    if decision.coloring is None:
+        exact_block.update(optimality_gap=None, relative_optimality_gap=None)
+
+    published_coloring = decision.coloring
+    published_slots = decision.slots
+    final_verification = decision.verification
+    slot_matrix: dict[str, dict[str, int]] = {}
+    schedule_hash: str | None = None
+    if published_coloring is not None:
+        slot_matrix = _slot_matrix(published_coloring, ordered_ids)
+        schedule_hash = canonical_sha256([
+            {"node_id": node_id, "slot": published_coloring[node_id]}
+            for node_id in ordered_ids
+        ])
+    manifest = build_manifest(
+        ordered_nodes,
+        dataclasses.replace(
+            cfg,
+            exact_solver=dataclasses.replace(
+                cfg.exact_solver, enabled=run_exact, max_nodes=exact_max_nodes
+            ),
+        ),
+    )
+    best_lower_bound = max(lower_bound, search_lower_bound)
 
     class_attempts = class_result.attempted_eliminations if class_result is not None else None
     audit: dict[str, Any] = {
@@ -295,7 +237,13 @@ def build_result(
     return {
         "input_hash": input_hash,
         "schedule_hash": schedule_hash,
-        "publication": {"status": publication_status, "detail": publication_detail},
+        "manifest_sha256": canonical_sha256(manifest),
+        "manifest": manifest,
+        "publication": {
+            "status": decision.status,
+            "detail": decision.detail,
+            "tripwire": decision.tripwire,
+        },
         "metrics": {
             "total_nodes": len(ordered_nodes),
             "communication_links": communication.number_of_edges(),
@@ -335,6 +283,15 @@ def build_result(
         "optimization_audit": audit,
         "exact_solver": exact_block,
         "golden_self_tests": None,
+    }
+
+
+def _slot_matrix(
+    coloring: dict[str, int], ordered_ids: list[str]
+) -> dict[str, dict[str, int]]:
+    return {
+        str(slot): {node_id: int(coloring[node_id] == slot) for node_id in ordered_ids}
+        for slot in sorted(set(coloring.values()))
     }
 
 
@@ -493,6 +450,7 @@ def format_report(result: dict[str, Any]) -> str:
             "",
             f"Input SHA-256: {result['input_hash']}",
             f"Schedule SHA-256: {shown(result['schedule_hash'])}",
+            f"Manifest SHA-256: {result['manifest_sha256']}",
         ]
     )
     rejected = result.get("rejected_optimization")
@@ -525,6 +483,8 @@ def format_report(result: dict[str, Any]) -> str:
                 f"{violation['node_2']} ({violation['color_2']}): "
                 f"{violation['conflict_type']} - {violation['message']}"
             )
+    elif publication["tripwire"] == LOWER_BOUND_TRIPWIRE:
+        lines.append("TRIPWIRE: a verified schedule beats the proven lower bound.")
     else:
         lines.append("VERIFICATION: NOT RUN")
     if withheld:
@@ -569,17 +529,6 @@ def _violation_to_dict(violation: Any) -> dict[str, Any]:
         "path": list(violation.path) if violation.path is not None else None,
         "message": violation.message,
     }
-
-
-def _sha256(value: Any) -> str:
-    canonical = json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(canonical).hexdigest()
 
 
 def _build_parser():
@@ -688,6 +637,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 2
     if published:
         return 0
+    if result["publication"]["tripwire"] is not None:
+        return TRIPWIRE_EXIT_CODE  # an internal bug; no setting silences it
     # validation.fail_on_verification_error only selects the exit status; the
     # schedule itself is never published when verification fails.
     return 1 if config.validation.fail_on_verification_error else 0

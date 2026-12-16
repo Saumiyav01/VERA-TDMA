@@ -203,7 +203,15 @@ def _nodes_from_conflict_graph(conflict_graph: nx.Graph) -> list[Node]:
             raise ValueError(
                 f"node {node_id!r} must have x_m and y_m coordinate attributes"
             )
-        nodes.append(Node(node_id, attributes["x_m"], attributes["y_m"]))
+        nodes.append(
+            Node(
+                node_id,
+                attributes["x_m"],
+                attributes["y_m"],
+                attributes.get("x_exact"),
+                attributes.get("y_exact"),
+            )
+        )
     return nodes
 
 

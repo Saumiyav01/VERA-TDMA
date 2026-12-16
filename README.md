@@ -41,13 +41,13 @@ verification is never published), the `output.include_*` switches, and
 
 ## Coordinate inputs
 
-JSON files contain an object mapping each node identifier to an `[x, y]` pair,
-for example:
+JSON files contain an object mapping each node identifier to an `[x, y]` pair
+or an object with exactly `x` and `y`, for example:
 
 ```json
 {
   "Node2": [10.0, 20.0],
-  "Node10": [30.0, 40.0]
+  "Node10": {"x": 30.0, "y": 40.0}
 }
 ```
 
@@ -66,22 +66,17 @@ python -m vera_tdma --input data/nodes.json
 python -m vera_tdma --input data/nodes.json --output outputs/result.json --exact
 ```
 
-CLI JSON input maps each node identifier either to an `[x, y]` pair or to an
-object containing exactly numeric `x` and `y` coordinates (both forms are
-accepted):
-
-```json
-{
-  "Node_01": [0.0, 0.0],
-  "Node_02": {"x": 300.0, "y": 0.0}
-}
-```
+The CLI reads the JSON and CSV formats described above with the same loader
+(files without a `.csv` extension are read as JSON).
 
 Node identifiers must be non-empty, unique and free of leading or trailing
 whitespace. Coordinates beyond 10 000 km produce a warning.
 
-Range decisions near the 500 m boundary use exact rational arithmetic, so the
-scheduler and the verifier always agree, including for fractional coordinates.
+Coordinates are read as decimals and range decisions use exact arithmetic with
+no tolerance band, so `0.1` means exactly one tenth: nodes at `(0.1, 0)` and
+`(300.1, 400)` are exactly 500 m apart, linked when `inclusive_range` is true and
+not linked when it is false. The scheduler and the verifier apply the rule in
+separate code.
 
 ### Publication gate
 
@@ -90,6 +85,21 @@ If it fails (or the optimizer raises), the verified DSATUR baseline is published
 instead and the rejection is reported. If the baseline itself fails or cannot be
 verified, nothing is published: the report says `SCHEDULE WITHHELD`, `--output`
 is not written, and the exit status is non-zero.
+
+If a schedule passes verification with fewer slots than a proven lower bound,
+the verifier or the bound must be wrong. Nothing is published and the CLI exits
+with status 4, whatever `validation.fail_on_verification_error` says. The other
+exit codes are 0 (published), 1 (withheld), 2 (invalid input or usage) and 3
+(failed self-test).
+
+### Run manifest
+
+Every result contains a `manifest` and its `manifest_sha256`. The manifest holds
+the exact decimal coordinates, the configuration actually used (without
+`paths`), the package version, the git commit of the code (`-dirty` if the
+package was edited, `null` outside a git checkout) and the OR-Tools version when
+CP-SAT ran. The same input, settings and commit give the same hash on every
+platform.
 
 ### Exact reference solver and bounds
 

@@ -3,6 +3,7 @@
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
 from typing import Any
@@ -55,20 +56,17 @@ def verify_schedule(
     """Independently verify a coloring using only the input node coordinates.
 
     Euclidean distance is calculated for every distinct node pair to
-    reconstruct direct communication adjacency, using exact rational
-    arithmetic near the range boundary (same inclusive/strict policy as the
-    scheduler, see ``inclusive_range``). Hop distances up to two are then
-    derived by expanding paths ``u - w - v`` from the adjacency, and the
-    resulting conflict set is cross-checked against ``networkx.power(G, 2)``.
+    reconstruct direct communication adjacency. Range decisions use exact
+    integer arithmetic on the decimal coordinates (same inclusive/strict policy
+    as the scheduler, see ``inclusive_range``, but separate code). Hop distances
+    up to two are then derived by expanding paths ``u - w - v`` from the
+    adjacency, and the resulting conflict set is cross-checked against
+    ``networkx.power(G, 2)``.
     No graph-construction or coloring module of this package is consulted.
     """
     violations: list[ScheduleViolation] = []
     node_list = list(nodes)
-    coordinate_snapshot = [
-        (node, getattr(node, "node_id", None), getattr(node, "x_m", None),
-         getattr(node, "y_m", None))
-        for node in node_list
-    ]
+    coordinate_snapshot = [_node_state(node) for node in node_list]
 
     range_value = _finite_float(communication_range)
     if range_value is None or range_value < 0:
@@ -95,7 +93,7 @@ def verify_schedule(
 
     valid_nodes: list[Node] = []
     node_by_id: dict[str, Node] = {}
-    coordinates_by_id: dict[str, tuple[float, float]] = {}
+    coordinates_by_id: dict[str, _Position] = {}
     for node in node_list:
         node_id = getattr(node, "node_id", None)
         x_m = getattr(node, "x_m", None)
@@ -126,7 +124,9 @@ def verify_schedule(
             continue
         x_value = _finite_float(x_m)
         y_value = _finite_float(y_m)
-        if x_value is None or y_value is None:
+        x_ratio = _exact_ratio(x_value, getattr(node, "x_exact", None))
+        y_ratio = _exact_ratio(y_value, getattr(node, "y_exact", None))
+        if x_value is None or y_value is None or x_ratio is None or y_ratio is None:
             violations.append(
                 ScheduleViolation(
                     node_id,
@@ -139,7 +139,7 @@ def verify_schedule(
             )
             continue
         node_by_id[node_id] = node
-        coordinates_by_id[node_id] = (x_value, y_value)
+        coordinates_by_id[node_id] = (x_value, y_value, *x_ratio, *y_ratio)
         valid_nodes.append(node)
 
     ordered_nodes = sorted(valid_nodes, key=lambda node: natural_sort_key(node.node_id))
@@ -248,12 +248,7 @@ def verify_schedule(
             )
         )
 
-    coordinates_unchanged = all(
-        getattr(node, "node_id", None) == node_id
-        and getattr(node, "x_m", None) == x_m
-        and getattr(node, "y_m", None) == y_m
-        for node, node_id, x_m, y_m in coordinate_snapshot
-    )
+    coordinates_unchanged = coordinate_snapshot == [_node_state(node) for node in node_list]
     if not coordinates_unchanged:
         violations.append(
             ScheduleViolation(
@@ -275,6 +270,21 @@ def verify_schedule(
     )
 
 
+def _node_state(node: Any) -> tuple[Any, ...]:
+    return (
+        getattr(node, "node_id", None),
+        getattr(node, "x_m", None),
+        getattr(node, "y_m", None),
+        getattr(node, "x_exact", None),
+        getattr(node, "y_exact", None),
+    )
+
+
+# x, y, then the exact x and y as numerator, denominator. Plain integers are
+# used because the geometry cache hashes them on every verification.
+_Position = tuple[float, float, int, int, int, int]
+
+
 @dataclass(frozen=True)
 class _Geometry:
     """Everything derived from coordinates alone (independent of any coloring)."""
@@ -289,7 +299,7 @@ class _Geometry:
 
 @lru_cache(maxsize=8)
 def _derive_geometry(
-    coordinates: tuple[tuple[str, float, float], ...],
+    coordinates: tuple[tuple[str, float, float, int, int, int, int], ...],
     range_value: float,
     inclusive: bool,
 ) -> _Geometry:
@@ -302,19 +312,33 @@ def _derive_geometry(
     """
     node_ids = [item[0] for item in coordinates]
     xy = {item[0]: (item[1], item[2]) for item in coordinates}
+    # Multiply everything by one common denominator so that coordinates, range and
+    # their squares are integers and every comparison is exact.
+    range_numerator, range_denominator = Decimal(repr(range_value)).as_integer_ratio()
+    scale = math.lcm(
+        range_denominator, *(item[4] for item in coordinates), *(item[6] for item in coordinates)
+    )
+    scaled = {
+        item[0]: (item[3] * (scale // item[4]), item[5] * (scale // item[6]))
+        for item in coordinates
+    }
+    limit_squared = (range_numerator * (scale // range_denominator)) ** 2
     position = {node_id: index for index, node_id in enumerate(node_ids)}
     neighbors: dict[str, set[str]] = {node_id: set() for node_id in node_ids}
     distance_by_pair: dict[tuple[str, str], float] = {}
     direct_pairs = 0
     for index, first_id in enumerate(node_ids):
         first_x, first_y = xy[first_id]
+        scaled_x, scaled_y = scaled[first_id]
         for second_id in node_ids[index + 1 :]:
             second_x, second_y = xy[second_id]
             distance_by_pair[(first_id, second_id)] = math.hypot(
                 first_x - second_x, first_y - second_y
             )
-            if _pair_within_range(
-                first_x, first_y, second_x, second_y, range_value, inclusive
+            other_x, other_y = scaled[second_id]
+            distance_squared = (scaled_x - other_x) ** 2 + (scaled_y - other_y) ** 2
+            if distance_squared < limit_squared or (
+                inclusive and distance_squared == limit_squared
             ):
                 neighbors[first_id].add(second_id)
                 neighbors[second_id].add(first_id)
@@ -357,32 +381,6 @@ def _derive_geometry(
         direct_pairs=direct_pairs,
         crosscheck_differences=len(pairs ^ reference_pairs),
     )
-
-
-def _pair_within_range(
-    first_x: float,
-    first_y: float,
-    second_x: float,
-    second_y: float,
-    range_value: float,
-    inclusive: bool,
-) -> bool:
-    """Exact range decision (float fast path, rational arithmetic near the boundary)."""
-    dx = first_x - second_x
-    dy = first_y - second_y
-    distance_squared = dx * dx + dy * dy
-    range_squared = range_value * range_value
-    if math.isfinite(distance_squared) and math.isfinite(range_squared):
-        band = 1e-9 * max(range_squared, distance_squared)
-        if distance_squared < range_squared - band:
-            return True
-        if distance_squared > range_squared + band:
-            return False
-    exact_dx = Fraction(first_x) - Fraction(second_x)
-    exact_dy = Fraction(first_y) - Fraction(second_y)
-    exact_squared = exact_dx * exact_dx + exact_dy * exact_dy
-    exact_range_squared = Fraction(range_value) ** 2
-    return exact_squared <= exact_range_squared if inclusive else exact_squared < exact_range_squared
 
 
 def verify_matrix_consistency(
@@ -447,6 +445,21 @@ def _finite_float(value: Any) -> float | None:
     except OverflowError:
         return None
     return converted if math.isfinite(converted) else None
+
+
+def _exact_ratio(value: float | None, exact: Any) -> tuple[int, int] | None:
+    """Return the exact coordinate as ``(numerator, denominator)``.
+
+    Without an exact value the float stands for the decimal it prints as. An
+    exact value that contradicts the float is rejected (``None``).
+    """
+    if value is None:
+        return None
+    if exact is None:
+        return Decimal(repr(value)).as_integer_ratio()
+    if not isinstance(exact, Fraction) or exact.numerator / exact.denominator != value:
+        return None
+    return exact.numerator, exact.denominator
 
 
 def _identifier_sort_key(value: Any) -> tuple[int, Any]:
