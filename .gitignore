@@ -8,3 +8,5 @@ build/
 .claude/
 CLAUDE.md
 docs/private/
+
+demo_output/

@@ -19,11 +19,13 @@ from .core.gate import (
     evaluate_rrm_publication,
 )
 from .core.manifest import build_rrm_manifest, canonical_sha256
+from .io.html_report import render_rrm_html_report
 from .io.loaders import load_isolation_file, load_rssi_matrix, load_site_plan
 from .rrm.channels import IsolationTable, load_isolation_table
 from .rrm.interference import DEFAULT_PATH_LOSS
-from .rrm.model import ChannelOption, PlanResult, RrmWeights, SitePlan
+from .rrm.model import BANDS, ChannelOption, PlanResult, RrmWeights, SitePlan
 from .rrm.solvers.cpsat_rrm import STATUS_BUDGET_STOP
+from .rrm.wifi8_coordination import plan_coordination
 
 OUTPUT_SCHEMA = "vera-rrm-plan/1"
 
@@ -61,8 +63,11 @@ def main(argv: Sequence[str]) -> int:
 
     if decision.assignment is None:
         print(_withheld_report(decision))
-        if args.output:
-            print("error: --output not written because no plan is published", file=sys.stderr)
+        for option, path in (("--output", args.output), ("--html-report", args.html_report)):
+            if path:
+                print(
+                    f"error: {option} not written because no plan is published", file=sys.stderr
+                )
         return TRIPWIRE_EXIT_CODE if decision.tripwire == BOUND_CONTRADICTION else 1
 
     manifest = build_rrm_manifest(
@@ -74,7 +79,7 @@ def main(argv: Sequence[str]) -> int:
         model=DEFAULT_PATH_LOSS,
         isolation=isolation,
     )
-    result = build_output(decision, manifest)
+    result = build_output(site, decision, manifest)
     print(_report(site, decision, result))
     if args.output:
         try:
@@ -85,10 +90,26 @@ def main(argv: Sequence[str]) -> int:
         except OSError as exc:
             print(f"error: could not write output file '{args.output}': {exc}", file=sys.stderr)
             return 2
+    if args.html_report:
+        try:
+            report = render_rrm_html_report(
+                site,
+                PlanResult.from_dict(result["plan"]),
+                now=now,
+                weights=weights,
+                isolation=isolation,
+                coordination=plan_coordination(site, decision.assignment),
+            )
+            Path(args.html_report).write_text(report, encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"error: no report in '{args.html_report}': {exc}", file=sys.stderr)
+            return 2
     return 0
 
 
-def build_output(decision: RrmDecision, manifest: dict[str, Any]) -> dict[str, Any]:
+def build_output(
+    site: SitePlan, decision: RrmDecision, manifest: dict[str, Any]
+) -> dict[str, Any]:
     """The JSON form of a published plan; ``plan`` reads back as a ``PlanResult``."""
     checked, candidate = decision.verification, decision.candidate
     if decision.assignment is None or checked is None or checked.cost_milli is None:
@@ -119,6 +140,11 @@ def build_output(decision: RrmDecision, manifest: dict[str, Any]) -> dict[str, A
             "width_reward_milli": checked.width_reward_milli,
             "churn_milli": checked.churn_milli,
             "radio_loss_milli": losses,
+            "band_loss_milli": {
+                band: sum(losses[radio.radio_id] for radio in site.radios if radio.band == band)
+                for band in BANDS
+                if any(radio.band == band for radio in site.radios)
+            },
         },
         "solver": None
         if candidate is None
@@ -163,7 +189,12 @@ def _report(site: SitePlan, decision: RrmDecision, result: dict[str, Any]) -> st
         *rows,
         "",
         "Cost (milli 20 MHz-equivalent airtime, lower is better)",
-        f"  Interference:  {cost['interference_milli']}",
+        f"  Interference:  {cost['interference_milli']}"
+        + (
+            " (" + ", ".join(f"{b}: {loss}" for b, loss in cost["band_loss_milli"].items()) + ")"
+            if len(cost["band_loss_milli"]) > 1
+            else ""
+        ),
         f"  Width reward: -{cost['width_reward_milli']}",
         f"  Churn:         {cost['churn_milli']}",
         f"  Total:         {plan['cost_milli']}",
@@ -281,4 +312,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="time at which radar and AFC rules apply, ISO 8601 (default: the current time)",
     )
     parser.add_argument("--output", help="write the plan as JSON, only if one is published")
+    parser.add_argument(
+        "--html-report",
+        metavar="PATH",
+        help="write the plan as one HTML page, with Wi-Fi 8 coordination proposals",
+    )
     return parser

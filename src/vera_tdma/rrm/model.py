@@ -398,6 +398,94 @@ class PlanResult(_Record):
         return cls(**values)
 
 
+# How far both radios of a Co-SR pair may cut their power: 3, 6 or 9 dB.
+COSR_STEPS_QDB = (12, 24, 36)
+
+
+@dataclass(frozen=True)
+class TxopSlot(_Record):
+    """A share of the airtime in which all the named radios may transmit."""
+
+    share_milli: int
+    radio_ids: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _integer(self.share_milli, "share_milli")
+        _tuple_of(self.radio_ids, str, "radio_ids")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"share_milli": self.share_milli, "radio_ids": list(self.radio_ids)}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "TxopSlot":
+        values = _known_fields(cls, data)
+        _convert(values, "radio_ids", lambda v, n: tuple(_list(v, n)))
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class TxopGroup(_Record):
+    """Co-TDMA: radios with one primary channel that take turns instead of contending."""
+
+    band: Band
+    primary: int
+    slots: tuple[TxopSlot, ...]
+
+    def __post_init__(self) -> None:
+        _one_of(self.band, BANDS, "band")
+        _integer(self.primary, "primary")
+        _tuple_of(self.slots, TxopSlot, "slots")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "band": self.band,
+            "primary": self.primary,
+            "slots": [slot.to_dict() for slot in self.slots],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "TxopGroup":
+        values = _known_fields(cls, data)
+        _convert(values, "slots", lambda v, n: tuple(map(TxopSlot.from_dict, _list(v, n))))
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class CosrPair(_Record):
+    """Co-SR: two radios that may transmit at once if both cut power by ``step_qdb``."""
+
+    first: str
+    second: str
+    step_qdb: int
+
+    def __post_init__(self) -> None:
+        _identifier(self.first, "first")
+        _identifier(self.second, "second")
+        _integer(self.step_qdb, "step_qdb")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"first": self.first, "second": self.second, "step_qdb": self.step_qdb}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "CosrPair":
+        return cls(**_known_fields(cls, data))
+
+
+@dataclass(frozen=True)
+class CosrLimits:
+    """What the clients of a Co-SR pair must still receive. Assumptions, not standards.
+
+    * ``cell_edge_qdbm``: power of the wanted signal at the worst client of a radio
+      that does not say so itself (``Radio.client_victim_qdbm``), here -67 dBm;
+    * ``min_sinr_qdb``: signal over interference plus noise, here 10 dB;
+    * ``noise_qdbm``: receiver noise in 20 MHz, here -94 dBm (7 dB noise figure).
+    """
+
+    cell_edge_qdbm: int = -268
+    min_sinr_qdb: int = 40
+    noise_qdbm: int = -376
+
+
 @dataclass(frozen=True)
 class RrmWeights(_Record):
     """Weights of the RRM cost, in milli 20 MHz-equivalent airtime.

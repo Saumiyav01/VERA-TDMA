@@ -7,8 +7,8 @@ with ``rrm.objective`` or any solver. It does share the per-pair weights of
 distance filter.
 """
 
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from functools import lru_cache
@@ -20,8 +20,24 @@ from ..rrm.channels import (
     load_channel_table,
     load_isolation_table,
 )
-from ..rrm.interference import DEFAULT_PATH_LOSS, PathLossModel, build_interference
-from ..rrm.model import ChannelOption, Radio, RrmWeights, SitePlan, Violation, utc
+from ..rrm.interference import (
+    DEFAULT_PATH_LOSS,
+    PRIMARY_THRESHOLD_QDBM,
+    PathLossModel,
+    build_interference,
+)
+from ..rrm.model import (
+    COSR_STEPS_QDB,
+    ChannelOption,
+    CosrLimits,
+    CosrPair,
+    Radio,
+    RrmWeights,
+    SitePlan,
+    TxopGroup,
+    Violation,
+    utc,
+)
 
 MISSING_ASSIGNMENT = "MISSING_ASSIGNMENT"
 UNKNOWN_RADIO = "UNKNOWN_RADIO"
@@ -36,6 +52,14 @@ AFC_EIRP_EXCEEDED = "AFC_EIRP_EXCEEDED"
 EIRP_OVER_CAP = "EIRP_OVER_CAP"
 CHASSIS_ISOLATION = "CHASSIS_ISOLATION"
 RADIO_LOSS_EXCEEDED = "RADIO_LOSS_EXCEEDED"
+TXOP_MEMBERSHIP = "TXOP_MEMBERSHIP"
+TXOP_SHARES = "TXOP_SHARES"
+TXOP_OVERLAP = "TXOP_OVERLAP"
+TXOP_OUTSIDER = "TXOP_OUTSIDER"
+COSR_MEMBERSHIP = "COSR_MEMBERSHIP"
+COSR_STEP = "COSR_STEP"
+COSR_STILL_DETECTED = "COSR_STILL_DETECTED"
+COSR_SINR = "COSR_SINR"
 
 
 @dataclass(frozen=True)
@@ -306,3 +330,155 @@ def _fallback_size(table: ChannelTable, option: ChannelOption, clear: frozenset[
         for block in table.blocks[option.band]
         if option.primary in block and block <= clear
     )
+
+
+# --- Wi-Fi 8 coordination -------------------------------------------------
+
+
+def verify_coordination(
+    site: SitePlan,
+    assignment: Mapping[str, ChannelOption],
+    groups: Sequence[TxopGroup],
+    pairs: Sequence[CosrPair],
+    *,
+    limits: CosrLimits | None = None,
+    model: PathLossModel = DEFAULT_PATH_LOSS,
+) -> tuple[Violation, ...]:
+    """Check Co-TDMA groups and Co-SR pairs on top of a plan that is itself valid.
+
+    Nothing of the planner's reasoning is reused: who hears whom, and the signal
+    quality at the clients, are computed again from the site. An empty result means
+    that every proposal holds.
+    """
+    if {radio.radio_id for radio in site.radios} != set(assignment):
+        raise ValueError("coordination needs a complete plan")
+    found = list(_cosr_violations(site, assignment, pairs, limits or CosrLimits(), model))
+    heard = _received(site, model)
+    concurrent = {frozenset((pair.first, pair.second)) for pair in pairs}
+
+    def conflict(a: str, b: str) -> bool:
+        """The two share a primary, at least one defers to the other, and no pair helps."""
+        mine, theirs = assignment[a], assignment[b]
+        if (mine.band, mine.primary) != (theirs.band, theirs.primary):
+            return False
+        if frozenset((a, b)) in concurrent:
+            return False
+        return _detected(heard, a, b, mine.width_mhz) or _detected(heard, b, a, theirs.width_mhz)
+
+    grouped: set[str] = set()
+    for group in groups:
+        found += _group_violations(assignment, group, grouped, conflict)
+        grouped |= {name for slot in group.slots for name in slot.radio_ids}
+    return tuple(found)
+
+
+def _received(site: SitePlan, model: PathLossModel) -> dict[tuple[str, str], int]:
+    """Power of each radio at each other. Full load keeps quiet pairs from being dropped."""
+    loaded = replace(
+        site, radios=tuple(replace(radio, duty_cycle_milli=1000) for radio in site.radios)
+    )
+    graph = build_interference(loaded, model, check_all_pairs=True)
+    return {
+        pair: weight.rssi_qdbm
+        for pair, weight in graph.weights.items()
+        if weight.rssi_qdbm is not None
+    }
+
+
+def _detected(
+    heard: Mapping[tuple[str, str], int], source: str, victim: str, width_mhz: int, cut: int = 0
+) -> bool:
+    power = heard.get((source, victim))
+    limits: Mapping[int, int] = {int(w): t for w, t in PRIMARY_THRESHOLD_QDBM.items()}
+    return power is not None and power - cut >= limits[width_mhz]
+
+
+def _group_violations(
+    assignment: Mapping[str, ChannelOption],
+    group: TxopGroup,
+    taken: set[str],
+    conflict: Callable[[str, str], bool],
+) -> Iterator[Violation]:
+    members = sorted({name for slot in group.slots for name in slot.radio_ids})
+    if not members:
+        yield Violation(TXOP_MEMBERSHIP, f"{group.band}:{group.primary}", "the group is empty")
+        return
+    fits = True
+    for name in members:
+        option = assignment.get(name)
+        if option is None or (option.band, option.primary) != (group.band, group.primary):
+            fits = False
+            yield Violation(
+                TXOP_MEMBERSHIP, name, f"does not use primary {group.primary} in {group.band}"
+            )
+        elif name in taken:
+            yield Violation(TXOP_MEMBERSHIP, name, "belongs to two groups")
+    shares = [slot.share_milli for slot in group.slots]
+    if min(shares) <= 0 or sum(shares) != 1000:
+        yield Violation(TXOP_SHARES, members[0], f"shares {shares} do not divide 1000")
+    if not fits:
+        return
+    for number, slot in enumerate(group.slots):
+        for a, b in combinations(slot.radio_ids, 2):
+            if a == b or conflict(a, b):
+                yield Violation(TXOP_OVERLAP, a, f"shares slot {number} with {b}, which it hears")
+    # Someone who contends for the channel would transmit in slots of the group.
+    for name in members:
+        for other in sorted(set(assignment) - set(members)):
+            if conflict(name, other):
+                yield Violation(TXOP_OUTSIDER, name, f"{other} is heard but not in the group")
+
+
+def _cosr_violations(
+    site: SitePlan,
+    assignment: Mapping[str, ChannelOption],
+    pairs: Sequence[CosrPair],
+    limits: CosrLimits,
+    model: PathLossModel,
+) -> Iterator[Violation]:
+    if not pairs:
+        return
+    radios = {
+        radio.radio_id: radio
+        if radio.client_victim_qdbm is not None
+        else replace(radio, client_victim_qdbm=limits.cell_edge_qdbm)
+        for radio in site.radios
+    }
+    heard = _received(site, model)
+    at_clients = _received(replace(site, radios=tuple(radios.values())), model)
+    used: set[str] = set()
+    for pair in pairs:
+        ends = (pair.first, pair.second)
+        if pair.first == pair.second or not set(ends) <= set(assignment):
+            yield Violation(COSR_MEMBERSHIP, pair.first, "a pair needs two radios of the site")
+            continue
+        for name in ends:
+            if name in used:
+                yield Violation(COSR_MEMBERSHIP, name, "belongs to two pairs")
+        used |= set(ends)
+        first, second = assignment[pair.first], assignment[pair.second]
+        if (first.band, first.primary) != (second.band, second.primary):
+            yield Violation(COSR_MEMBERSHIP, pair.first, f"shares no primary with {pair.second}")
+            continue
+        if pair.step_qdb not in COSR_STEPS_QDB:
+            yield Violation(COSR_STEP, pair.first, f"{pair.step_qdb} is not an allowed step")
+        for source, victim in (ends, ends[::-1]):
+            if _detected(
+                heard, source, victim, assignment[source].width_mhz, pair.step_qdb
+            ):
+                yield Violation(COSR_STILL_DETECTED, victim, f"still defers to {source}")
+            wanted = radios[victim].client_victim_qdbm
+            noise = limits.noise_qdbm
+            with localcontext(Context(prec=40)):
+                ten = Decimal(10)
+                signal = ten ** (Decimal((wanted or 0) - pair.step_qdb) / 40)
+                width = assignment[victim].width_mhz // 20
+                unwanted = width * ten ** (Decimal(noise) / 40)
+                arriving = at_clients.get((source, victim))
+                if arriving is not None:
+                    unwanted += ten ** (Decimal(arriving - pair.step_qdb) / 40)
+                enough = signal >= unwanted * ten ** (Decimal(limits.min_sinr_qdb) / 40)
+            if not enough:
+                yield Violation(
+                    COSR_SINR, victim, f"its clients lose too much signal quality to {source}"
+                )

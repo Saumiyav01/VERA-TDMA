@@ -19,7 +19,7 @@ from ..channels import (
     load_isolation_table,
 )
 from ..interference import DEFAULT_PATH_LOSS, DirectedWeight, PathLossModel
-from ..model import ChannelOption, Radio, RrmWeights, SitePlan, WidthMhz
+from ..model import Band, ChannelOption, Radio, RrmWeights, SitePlan, WidthMhz
 from ..objective import RrmObjectiveModel
 
 _WIDTHS: tuple[WidthMhz, ...] = get_args(WidthMhz)
@@ -89,7 +89,10 @@ class RrmProblem:
                 self.partners[j].append(i)
         largest = max((len(domain.options) for domain in self.domains), default=1)
         self.vector = lru_cache(maxsize=_CACHED_VALUES // largest + 1)(self._vector)
+        self._table = load_channel_table(site.region)
         self.forbidden = lru_cache(maxsize=None)(self._forbidden)
+        self._ruled_out = lru_cache(maxsize=None)(self._find_ruled_out)
+        self._blocks = lru_cache(maxsize=None)(self._list_blocks)
         self._overlaps = lru_cache(maxsize=None)(self._count_overlaps)
         self.overlap_price = lru_cache(maxsize=None)(self._overlap_price)
         self._overlap_shapes = lru_cache(maxsize=None)(self._list_overlap_shapes)
@@ -160,24 +163,44 @@ class RrmProblem:
 
     def _forbidden(self, v: int, u: int, choice: int) -> frozenset[int]:
         """Options of ``v`` that its chassis partner ``u`` rules out with ``choice``."""
-        table = load_channel_table(self.site.region)
-        isolation = self.isolation
         first, second = self.site.radios[v], self.site.radios[u]
-        if isolation.rule(first.band, second.band) is None:
+        if self.isolation.rule(first.band, second.band) is None:
             return frozenset(range(len(self.domains[v].options)))
         theirs = self.domains[u].options[choice]
-        their_margin = table.max_eirp_qdbm(theirs) - second.eirp_qdbm
-        found = set()
-        for index, option in enumerate(self.domains[v].options):
-            backoff = isolation.required_backoff_qdb(
-                first.band, second.band, table.gap_mhz(option, theirs)
+        return self._ruled_out(
+            self.domains[v],
+            first.eirp_qdbm,
+            second.band,
+            self._table.edges_mhz(theirs),
+            self._table.max_eirp_qdbm(theirs) - second.eirp_qdbm,
+        )
+
+    def _find_ruled_out(
+        self, mine: Domain, eirp: int, band: Band, edges: tuple[int, int], margin: int
+    ) -> frozenset[int]:
+        """Options of ``mine`` too close to a partner's block at ``edges``.
+
+        Where both must cut power, ``margin`` is how far the partner already is
+        below its own limit. Many chassis ask the same question, hence the cache.
+        """
+        found: set[int] = set()
+        for (low, high), cap, members in self._blocks(mine):
+            backoff = self.isolation.required_backoff_qdb(
+                mine.options[0].band, band, max(low - edges[1], edges[0] - high)
             )
-            if backoff is None or (
-                backoff > 0
-                and backoff > min(their_margin, table.max_eirp_qdbm(option) - first.eirp_qdbm)
-            ):
-                found.add(index)
+            if backoff is None or (backoff > 0 and backoff > min(margin, cap - eirp)):
+                found |= members
         return frozenset(found)
+
+    def _list_blocks(
+        self, mine: Domain
+    ) -> tuple[tuple[tuple[int, int], int, frozenset[int]], ...]:
+        """Options that isolation cannot tell apart: band edges, EIRP limit, members."""
+        groups: dict[tuple[tuple[int, int], int], set[int]] = {}
+        for index, option in enumerate(mine.options):
+            key = self._table.edges_mhz(option), self._table.max_eirp_qdbm(option)
+            groups.setdefault(key, set()).add(index)
+        return tuple((edges, cap, frozenset(found)) for (edges, cap), found in groups.items())
 
     def loss(self, u: int, source: int, v: int, victim: int) -> int:
         """Airtime ``v`` loses on option ``victim`` to ``u`` on option ``source``."""

@@ -8,12 +8,13 @@ verifier has approved it. It has two parts:
 | Part | What it does | Status |
 | --- | --- | --- |
 | **TDMA** | Gives every node of a static network a time slot, with no conflicts within two hops and as few slots as possible | Released in v0.2.0, with a command line |
-| **RRM** (radio resource management) | Plans channel, width and power mode for Wi-Fi 7 access points at 2.4, 5 and 6 GHz | Released in v0.3.0, with a command line (`rrm`) |
+| **RRM** (radio resource management) | Plans channel, width and power mode for Wi-Fi 7 access points at 2.4, 5 and 6 GHz | Released in v0.4.0, with a command line (`rrm`) |
 
 What RRM has today: the data model, US channel rules, the interference engine,
 the independent plan verifier, the cost function, the solvers, the publication
-gate, the `rrm` command and synthetic test sites. The Wi-Fi 8 (802.11bn)
-coordination proposals are still to come. EMANE integration is not implemented. The full
+gate, the `rrm` command, joint planning of tri-band access points, an HTML report,
+synthetic test sites, and a prototype of Wi-Fi 8 (802.11bn) coordination proposals.
+EMANE integration is not implemented. The full
 design is in
 [docs/VERA_RRM_PROPOSAL_v2.md](docs/VERA_RRM_PROPOSAL_v2.md).
 
@@ -50,7 +51,7 @@ SciPy) speeds up neighbor search, `cpsat` (OR-Tools) adds the CP-SAT solver, and
 | `src/vera_tdma/verify/` | The independent TDMA and RRM verifiers; a test forbids them to import solver code |
 | `src/vera_tdma/rrm/` | RRM data model, channel tables (`data/`), interference engine, cost function and solvers |
 | `src/vera_tdma/io/` | Loaders for coordinates, RSSI matrices and site files |
-| `benchmarks/` | Scaling benchmark with its log, RRM site generators, and the derivation of the interference ramp |
+| `benchmarks/` | Scaling benchmark with its log, RRM site generators, the RRM demo, and the derivation of the interference ramp |
 | `experiments/` | TDMA topology families and the frozen-baseline generator |
 | `docs/` | Design proposal and decision records |
 
@@ -212,6 +213,10 @@ python -m vera_tdma rrm --site site.json --solver tabu --output plan.json
 | `--budget-seconds` | Time for the solver (default 2.0). Loading OR-Tools and verifying come on top |
 | `--now` | Time at which radar and AFC rules apply, ISO 8601 with a time zone (default: the current time) |
 | `--output` | Write the plan as JSON, only if one is published |
+| `--html-report` | Write the plan as one self-contained HTML page, only if one is published |
+
+Radios that share an `ap_id` are planned together, so 2.4, 5 and 6 GHz radios of one
+access point always keep the gap and power backoff of the isolation table.
 
 ### What gets published
 
@@ -231,6 +236,31 @@ same `manifest_sha256` again. If the solver status is `BUDGET_STOP`, the clock e
 the search, and another run with the same manifest may find another plan;
 `plan_sha256` identifies the plan itself.
 
+### Wi-Fi 8 coordination (prototype)
+
+`plan_coordination` in `vera_tdma.rrm.wifi8_coordination` looks at radios that a
+plan leaves on one primary channel within earshot of each other, and proposes:
+
+* **Co-SR**: both cut power by 3, 6 or 9 dB, so that neither defers to the other and
+  their clients still get enough signal. Radios more than 9 dB above the detection
+  threshold, such as those in one hall, cannot be helped this way.
+* **Co-TDMA**: fixed shares of the airtime, where radios that do not hear each other
+  share a turn.
+
+`verify_coordination` checks the proposals independently. They appear in the HTML
+report and never change the plan. Two limits to keep in mind: turns divide airtime
+rather than create it, so radios that all hear each other carry no more load than
+with ideal contention (avoided collisions and backoff are not modelled); and the
+client signal that Co-SR relies on is an assumption unless the site file gives it.
+
+### Demo
+
+```
+python benchmarks/demo_rrm.py --output-dir demo_output
+```
+
+plans four synthetic sites, prints their metrics and writes an HTML report for each.
+
 ### Use from Python
 
 | Module | Provides |
@@ -241,6 +271,8 @@ the search, and another run with the same manifest may find another plan;
 | `vera_tdma.rrm.objective` | The integer cost the solvers minimize; never below the verifier's exact cost |
 | `vera_tdma.rrm.solvers.heuristic` | `solve_heuristic`: greedy construction, then tabu search |
 | `vera_tdma.rrm.solvers.cpsat_rrm` | `solve_rrm`: the heuristic, then CP-SAT on the whole site (up to 25 radios) or on neighborhoods |
+| `vera_tdma.rrm.wifi8_coordination` | `plan_coordination`: Co-SR pairs and Co-TDMA groups for a finished plan |
+| `vera_tdma.io.html_report` | `render_rrm_html_report`: one self-contained page; refuses a plan that does not verify |
 | `vera_tdma.core.gate` | `evaluate_rrm_publication`: solve, verify, and decide what may be published |
 | `vera_tdma.verify.rrm_verifier` | `verify_rrm_plan`: every rule violation in a plan, and its exact cost |
 | `vera_tdma.io.loaders` | `load_site_plan` and `load_rssi_matrix` |

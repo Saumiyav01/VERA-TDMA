@@ -95,10 +95,23 @@ FAMILIES: dict[str, Callable[[int, random.Random], _Layout]] = {
 }
 
 
+TRI_BAND: tuple[Band, ...] = ("2g4", "5g", "6g")
+
+
 def generate_site(
-    family: str, n_aps: int, seed: int, bands: tuple[Band, ...] = ("5g",)
+    family: str,
+    n_aps: int,
+    seed: int,
+    bands: tuple[Band, ...] = ("5g",),
+    *,
+    tri_band: bool = False,
 ) -> SitePlan:
-    """Build one site with a radio per AP and band, each on a legal live option."""
+    """Build one site with a radio per AP and band, each on a legal live option.
+
+    ``tri_band`` gives every AP a 2.4, a 5 and a 6 GHz radio, whatever ``bands`` says.
+    """
+    if tri_band:
+        bands = TRI_BAND
     if family not in FAMILIES:
         raise ValueError(f"unknown family {family!r}; choose from {', '.join(FAMILIES)}")
     if n_aps < 1 or not bands:

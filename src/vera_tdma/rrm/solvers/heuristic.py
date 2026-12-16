@@ -302,9 +302,12 @@ def _next_moves(
             best_delta = ceiling - base
     if best_delta is not None and best_delta < 0:
         return [best_move]
-    swap = _best_swap(state, tabu_until, iteration, to_beat) if swaps else []
-    if swap:
-        return swap
+    if swaps:
+        joint = _best_swap(state, tabu_until, iteration, to_beat) or _best_chassis_move(
+            state, tabu_until, iteration, to_beat
+        )
+        if joint:
+            return joint
     return [] if best_delta is None else [best_move]
 
 
@@ -332,6 +335,53 @@ def _best_swap(
     return [(v, trade[0]), (u, trade[1])]
 
 
+def _best_chassis_move(
+    state: _State, tabu_until: list[list[int]], iteration: int, to_beat: int
+) -> list[tuple[int, int]]:
+    """The best improving move of a radio together with the partner that blocks it.
+
+    Radios of different bands never interfere, so the two cost changes just add up.
+    """
+    problem, plan = state.problem, state.plan
+    best: tuple[int, int, int, int, int] | None = None
+    for v in _costliest(state):
+        costs, tabu = state.marginal[v], tabu_until[v]
+        for u in problem.partners[v]:
+            in_the_way = problem.forbidden(v, u, plan[u])
+            # What v may take once u moves; of options that restrict u alike, the cheapest.
+            cheapest: dict[frozenset[int], int] = {}
+            for o in sorted(in_the_way):
+                if state.blocked[v][o] == 1 and costs[o] < costs[plan[v]]:
+                    rules = problem.forbidden(u, v, o)
+                    if rules not in cheapest or costs[o] < costs[cheapest[rules]]:
+                        cheapest[rules] = o
+            if not cheapest:
+                continue
+            lifted = problem.forbidden(u, v, plan[v])
+            open_to_u = [
+                x
+                for x, count in enumerate(state.blocked[u])
+                if x != plan[u] and count == (x in lifted)
+            ]
+            open_to_u.sort(key=lambda x: (state.marginal[u][x], x))
+            for rules, o in cheapest.items():
+                x = next((x for x in open_to_u if x not in rules), None)
+                if x is None:
+                    continue
+                delta = (
+                    costs[o]
+                    - costs[plan[v]]
+                    + state.marginal[u][x]
+                    - state.marginal[u][plan[u]]
+                )
+                allowed = delta < to_beat or (
+                    tabu[o] < iteration and tabu_until[u][x] < iteration
+                )
+                if delta < 0 and allowed and (best is None or (delta, v, o, u, x) < best):
+                    best = (delta, v, o, u, x)
+    return [] if best is None else [(best[1], best[2]), (best[3], best[4])]
+
+
 def _costliest(state: _State) -> list[int]:
     cost = [costs[o] for costs, o in zip(state.marginal, state.plan, strict=True)]
     return sorted(range(len(cost)), key=lambda v: (-cost[v], v))[:_SWAP_RADIOS]
@@ -340,8 +390,6 @@ def _costliest(state: _State) -> list[int]:
 def _trade(state: _State, v: int, u: int) -> tuple[int, int, int] | None:
     """Options after a trade and the cost change, or ``None`` if it is not possible."""
     problem, mine, theirs = state.problem, state.plan[v], state.plan[u]
-    if problem.partners[v] or problem.partners[u]:
-        return None  # two moves at once could pass through a forbidden pair
     if problem.domains[v] is problem.domains[u]:
         to_v, to_u = theirs, mine
     else:
@@ -350,8 +398,8 @@ def _trade(state: _State, v: int, u: int) -> tuple[int, int, int] | None:
             return None
         to_v = options_v.index(options_u[theirs])
         to_u = options_u.index(options_v[mine])
-    if to_v == mine:
-        return None
+    if to_v == mine or state.blocked[v][to_v] or state.blocked[u][to_u]:
+        return None  # nothing to trade, or a radio in the same chassis forbids it
     # Each marginal holds the pair's cost against the other's old option.
     before = problem.vector(v, u, theirs)
     delta = (

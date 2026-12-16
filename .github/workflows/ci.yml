@@ -40,3 +40,13 @@ jobs:
       - name: Mypy
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: mypy --strict src
+
+      - name: Demo reports
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: python benchmarks/demo_rrm.py --output-dir demo_output
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        with:
+          name: rrm-demo-reports
+          path: demo_output
