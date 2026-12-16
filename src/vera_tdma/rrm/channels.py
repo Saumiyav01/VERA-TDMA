@@ -139,7 +139,7 @@ def allowed_options(radio: Radio, site: SitePlan, now: datetime) -> tuple[Channe
 @cache
 def load_channel_table(region: str) -> ChannelTable:
     """Load ``data/channels_<region>.yaml`` and build all of its options."""
-    data = _load_yaml("channels", region)
+    data = load_table("channels", region)
     subchannels: dict[Band, dict[int, Subchannel]] = {band: {} for band in BANDS}
     for segment, centers in data["subchannels"].items():
         rules = data["segments"][segment]
@@ -152,7 +152,7 @@ def load_channel_table(region: str) -> ChannelTable:
                 dfs=rules.get("dfs", False),
                 standard_power=rules.get("standard_power", False),
             )
-    patterns = _load_yaml("puncturing", "80211be")
+    patterns = load_table("puncturing", "80211be")
     options = {
         band: tuple(
             sorted(
@@ -179,7 +179,7 @@ def load_channel_table(region: str) -> ChannelTable:
 @cache
 def load_isolation_table(sku: str = "default") -> IsolationTable:
     """Load ``data/isolation_<sku>.yaml``."""
-    return parse_isolation_table(sku, _load_yaml("isolation", sku))
+    return parse_isolation_table(sku, load_table("isolation", sku))
 
 
 def parse_isolation_table(sku: str, data: Mapping[str, Any]) -> IsolationTable:
@@ -198,6 +198,9 @@ def parse_isolation_table(sku: str, data: Mapping[str, Any]) -> IsolationTable:
             reduced_min_gap_mhz=reduced.get("min_gap_mhz"),
             max_eirp_backoff_qdb=reduced.get("max_eirp_backoff_qdb", 0),
         )
+        numbers = (rule.min_gap_mhz, rule.reduced_min_gap_mhz or 0, rule.max_eirp_backoff_qdb)
+        if any(type(number) is not int for number in numbers):
+            raise ValueError(f"{where}: gaps and backoff must be integers")
         if reduced and not (
             rule.reduced_min_gap_mhz is not None
             and rule.reduced_min_gap_mhz < rule.min_gap_mhz
@@ -243,7 +246,7 @@ def _options(
                         )
 
 
-def _load_yaml(kind: str, name: str) -> Any:
+def load_table(kind: str, name: str) -> Any:
     """Read ``data/<kind>_<name>.yaml`` from the installed package."""
     # The name may come from a site file, so it must not be able to form a path.
     if re.fullmatch(r"[A-Za-z0-9_-]+", name):

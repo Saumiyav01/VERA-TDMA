@@ -5,6 +5,7 @@ import random
 import sys
 from dataclasses import replace
 from datetime import datetime, timezone
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,6 +31,7 @@ from vera_tdma.rrm.model import Radio, SitePlan
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
+import calibrate_ramp
 import generators
 
 WIDTHS = (20, 40, 80, 160, 320)
@@ -65,27 +67,71 @@ def weight(rssi, duty=1000):
 def test_primary_threshold_is_exact_at_every_width(width, threshold):
     assert weight(threshold).primary_milli[width] == 1000
     assert weight(threshold + 1).primary_milli[width] == 1000
-    assert weight(threshold - 1).primary_milli[width] == 975
-    assert weight(threshold - 20).primary_milli[width] == 500
-    assert weight(threshold - 39).primary_milli[width] == 25
-    assert weight(threshold - 40).primary_milli[width] == 0
+    assert weight(threshold - 1).primary_milli[width] == 978
+    assert weight(threshold - 20).primary_milli[width] == 504  # 5 dB below
+    assert weight(threshold - 67).primary_milli[width] == 3
+    assert weight(threshold - 68).primary_milli[width] == 0
 
 
 def test_secondary_threshold_is_exact():
     assert SECONDARY == -72 * 4
     assert weight(-288).secondary_milli == 1000
-    assert weight(-289).secondary_milli == 975
-    assert weight(-328).secondary_milli == 0
+    assert weight(-289).secondary_milli == 990
+    assert weight(-328).secondary_milli == 458
+    assert weight(-372).secondary_milli == 0
 
 
 def test_weights_scale_with_the_duty_cycle_of_the_transmitter():
     assert weight(-328, duty=300).primary_milli[20] == 300
-    assert weight(-329, duty=300).primary_milli[20] == 293  # 292.5, halves up
+    assert weight(-329, duty=300).primary_milli[20] == 293  # 293.4
+    assert airtime_loss_milli(-329, -328, 500, (1000, 975)) == 488  # 487.5, halves up
     assert weight(-200, duty=0).primary_milli[20] == 0
-    assert all(
-        airtime_loss_milli(rssi, -328, 1000) == min(max(25 * (rssi + 368), 0), 1000)
-        for rssi in range(-400, -200)
-    )
+
+
+def test_loss_never_rises_with_path_loss():
+    for rssi in range(-199, -420, -1):
+        near, far = weight(rssi), weight(rssi - 1)
+        assert near.secondary_milli >= far.secondary_milli
+        assert all(near.primary_milli[w] >= far.primary_milli[w] for w in WIDTHS)
+    # The same through the path-loss model, at growing distance.
+    heard = []
+    for meters in range(1, 400, 3):
+        places = {"a": (0.0, 0.0, 0), "b": (float(meters), 0.0, 0)}
+        graph = build_interference(site(radio("a"), radio("b"), places=places))
+        heard.append((graph.primary_milli("a-5g", "b-5g", 20), graph.secondary_milli("a-5g", "b-5g")))
+    assert heard[0] == (1000, 1000)
+    assert heard[-1] == (0, 0)
+    assert all(a[0] >= b[0] and a[1] >= b[1] for a, b in pairwise(heard))
+
+
+def test_ramp_table_is_what_the_calibration_script_derives():
+    table = Path(interference.__file__).parent / "data" / "interference_ramp_us.yaml"
+    assert table.read_text(encoding="utf-8") == calibrate_ramp.table_text()
+    for threshold in (calibrate_ramp.PRIMARY_DBM, calibrate_ramp.SECONDARY_DBM):
+        curve = calibrate_ramp.loss_curve(threshold)
+        assert curve == sorted(curve, reverse=True)
+        assert calibrate_ramp.largest_error(calibrate_ramp.fit(curve), curve) < 20
+    ramps = interference.load_ramps()
+    assert [ramps.primary[i] for i in (0, 6, 12, 60, 68)] == [1000, 869, 737, 23, 0]
+    assert [ramps.secondary[i] for i in (0, 8, 60, 84)] == [1000, 923, 236, 0]
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        {0: 1000},
+        {0: 900, 40: 0},
+        {4: 1000, 40: 0},
+        {0: 1000, 40: 10},
+        {0: 1000, 8: 500, 16: 600, 40: 0},
+        {0: 1000, 16: 500, 8: 400, 40: 0},
+        {0: 1000, 40.0: 0},
+        {0: 1000, 20: 500.0, 40: 0},
+    ],
+)
+def test_bad_ramps_are_rejected(points):
+    with pytest.raises(ValueError, match="ramp must"):
+        interference.parse_ramp(points)
 
 
 def test_lookup_by_pair_and_width():
@@ -93,8 +139,8 @@ def test_lookup_by_pair_and_width():
         radio("a"), radio("b"), rssi={("a-5g", "b-5g"): -316, ("b-5g", "a-5g"): -400}
     )
     graph = build_interference(plan)
-    assert [graph.primary_milli("a-5g", "b-5g", w) for w in WIDTHS] == [1000, 1000, 700, 400, 100]
-    assert graph.secondary_milli("a-5g", "b-5g") == 300
+    assert [graph.primary_milli("a-5g", "b-5g", w) for w in WIDTHS] == [1000, 1000, 737, 388, 159]
+    assert graph.secondary_milli("a-5g", "b-5g") == 620
     assert graph.primary_milli("b-5g", "a-5g", 20) == 0
     assert graph.primary_milli("a-5g", "unknown", 20) == graph.secondary_milli("x", "y") == 0
 
@@ -154,16 +200,16 @@ def test_unequal_eirp_gives_unequal_weights():
 
 
 def test_cell_edge_clients_hear_a_hidden_transmitter_the_ap_does_not():
-    places = {"a": (0.0, 0.0, 0), "b": (155.0, 0.0, 0)}
-    # b's clients hear it at -67 dBm, so with 20 dBm EIRP they are about 21 m away.
+    places = {"a": (0.0, 0.0, 0), "b": (260.0, 0.0, 0)}
+    # b's clients hear it at -85 dBm, so with 20 dBm EIRP they are about 84 m away.
     hidden = build_interference(
-        site(radio("a"), radio("b", client_victim_qdbm=-268), places=places)
+        site(radio("a"), radio("b", client_victim_qdbm=-340), places=places)
     )
     plain = build_interference(site(radio("a"), radio("b"), places=places))
     assert not plain.weights
     there, back = hidden.weights["a-5g", "b-5g"], hidden.weights["b-5g", "a-5g"]
     assert there.primary_milli[20] > 0 == back.primary_milli[20]
-    at_client = path_loss_qdb(DEFAULT_PATH_LOSS, "5g", (0.0, 0.0, 0), (155.0 - 21.1, 0.0, 0))
+    at_client = path_loss_qdb(DEFAULT_PATH_LOSS, "5g", (0.0, 0.0, 0), (260.0 - 84.1, 0.0, 0))
     assert abs(there.rssi_qdbm - (80 - at_client)) <= 1
 
 
@@ -186,13 +232,15 @@ def test_pruning_compares_the_total_with_40():
         rssi = {("a-5g", "b-5g"): there, ("b-5g", "a-5g"): back}
         return bool(build_interference(site(radio("a"), radio("b"), rssi=rssi)).weights)
 
-    assert not kept(-367, -368)  # 25 + 0
-    assert kept(-367, -367)  # 25 + 25
-    assert kept(-366, -400)  # 50 + 0
-    rssi = {("a-5g", "b-5g"): -367, ("b-5g", "a-5g"): -367}
-    for duty, total in ((800, 40), (779, 38)):
+    assert not kept(-389, -390)  # 20 + 17
+    assert kept(-389, -389)  # 20 + 20
+    assert not kept(-385, -400)  # 35 + 0
+    assert kept(-384, -400)  # 40 + 0
+    rssi = {("a-5g", "b-5g"): -384, ("b-5g", "a-5g"): -384}
+    ramp = interference.load_ramps().primary
+    for duty, total in ((500, 40), (487, 38)):
         radios = (radio("a", duty_cycle_milli=duty), radio("b", duty_cycle_milli=duty))
-        assert 2 * airtime_loss_milli(-367, -328, duty) == total
+        assert 2 * airtime_loss_milli(-384, -328, duty, ramp) == total
         assert bool(build_interference(site(*radios, rssi=rssi)).weights) == (total >= 40)
 
 
@@ -252,10 +300,11 @@ def test_distance_filter_never_drops_a_pair_that_counts():
     assert kept > 1000
 
 
-def test_metadata_marks_the_ramp_as_uncalibrated_and_is_hashable():
+def test_metadata_says_what_the_ramp_rests_on_and_is_hashable():
     metadata = build_interference(site()).metadata()
-    assert metadata["ramp_calibrated"] is False
-    assert metadata["ramp_qdb"] == 40
+    assert metadata["ramp_calibrated"] is True
+    assert "not measured" in metadata["ramp_basis"]
+    assert metadata["primary_ramp"]["12"] == 737
     assert metadata["primary_threshold_qdbm"]["320"] == -280
     assert len(canonical_sha256(metadata)) == 64
 

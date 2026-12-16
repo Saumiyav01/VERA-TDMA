@@ -12,7 +12,12 @@ from functools import lru_cache
 from itertools import combinations
 from typing import get_args
 
-from ..channels import allowed_options, load_channel_table, load_isolation_table
+from ..channels import (
+    IsolationTable,
+    allowed_options,
+    load_channel_table,
+    load_isolation_table,
+)
 from ..interference import DEFAULT_PATH_LOSS, DirectedWeight, PathLossModel
 from ..model import ChannelOption, Radio, RrmWeights, SitePlan, WidthMhz
 from ..objective import RrmObjectiveModel
@@ -46,6 +51,7 @@ class RrmProblem:
     """Everything a solver needs to price and check a plan.
 
     A plan is a list with one option index per radio, in the order of ``ids``.
+    Without ``isolation`` the packaged table of the site's SKU applies.
     """
 
     def __init__(
@@ -54,8 +60,10 @@ class RrmProblem:
         now: datetime,
         weights: RrmWeights,
         model: PathLossModel = DEFAULT_PATH_LOSS,
+        isolation: IsolationTable | None = None,
     ) -> None:
         self.site = site
+        self.isolation = isolation or load_isolation_table(site.sku)
         self.objective = RrmObjectiveModel.build(site, weights, model)
         self.limit = weights.max_radio_loss_milli
         self.ids = tuple(radio.radio_id for radio in site.radios)
@@ -142,9 +150,9 @@ class RrmProblem:
     ) -> frozenset[tuple[int, int, int, int, int, int, int]]:
         """Every distinct way in which options of two domains overlap."""
         return frozenset(
-            (*counts, mine_width, theirs.width[choice], shared)
+            (p_in, s_in, p_out, s_out, mine_width, theirs.width[choice], shared)
             for choice, active in enumerate(theirs.active)
-            for *counts, mine_width, mask in zip(
+            for p_in, s_in, p_out, s_out, mine_width, mask in zip(
                 *self._overlaps(mine, theirs, choice), mine.width, mine.active, strict=True
             )
             if (shared := (mask & active).bit_count())
@@ -153,7 +161,7 @@ class RrmProblem:
     def _forbidden(self, v: int, u: int, choice: int) -> frozenset[int]:
         """Options of ``v`` that its chassis partner ``u`` rules out with ``choice``."""
         table = load_channel_table(self.site.region)
-        isolation = load_isolation_table(self.site.sku)
+        isolation = self.isolation
         first, second = self.site.radios[v], self.site.radios[u]
         if isolation.rule(first.band, second.band) is None:
             return frozenset(range(len(self.domains[v].options)))

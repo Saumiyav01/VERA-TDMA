@@ -14,8 +14,11 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from ..core.node import Node, exact_value
 from ..ordering import natural_sort_key
+from ..rrm.channels import IsolationTable, parse_isolation_table
 from ..rrm.model import SitePlan
 
 
@@ -24,7 +27,7 @@ class CoordinateLoadError(ValueError):
 
 
 class SiteLoadError(ValueError):
-    """Raised when an RSSI matrix or a site file is malformed."""
+    """Raised when a site, RSSI or isolation file is malformed."""
 
 
 class CoLocatedNodesWarning(UserWarning):
@@ -138,6 +141,25 @@ def load_site_plan(path: str | Path) -> SitePlan:
             return SitePlan.from_dict(json.load(site_file, object_pairs_hook=_unique_keys))
     except (OSError, ValueError, RecursionError) as exc:
         raise SiteLoadError(f"could not load site file '{site_path}': {exc}") from exc
+
+
+def load_isolation_file(path: str | Path) -> IsolationTable:
+    """Load a chassis isolation table in the format of ``isolation_default.yaml``."""
+    table_path = Path(path)
+    try:
+        data = yaml.safe_load(table_path.read_text(encoding="utf-8-sig"))
+        return parse_isolation_table(table_path.stem, data)
+    except KeyError as exc:
+        raise SiteLoadError(f"isolation table '{table_path}' lacks the entry {exc}") from exc
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+        yaml.YAMLError,
+    ) as exc:
+        raise SiteLoadError(f"could not load isolation table '{table_path}': {exc}") from exc
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

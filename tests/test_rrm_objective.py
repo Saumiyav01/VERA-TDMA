@@ -210,7 +210,7 @@ def test_metadata_records_scale_and_weights():
     assert metadata["weights"]["beta_milli"] == {"2g4": 3, "5g": 50, "6g": 70}
     assert metadata["weights"]["lambda_v_milli"] == 11
     assert metadata["weights_calibrated"] is False
-    assert metadata["interference"]["ramp_calibrated"] is False
+    assert metadata["interference"]["ramp_calibrated"] is True
     other = RrmObjectiveModel.build(pair_site(False), replace(WEIGHTS, lambda_v_milli=12))
     assert canonical_sha256(metadata) != canonical_sha256(other.metadata())
 

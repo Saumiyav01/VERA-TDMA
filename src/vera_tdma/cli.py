@@ -12,6 +12,7 @@ from typing import Any
 
 import networkx as nx
 
+from . import cli_rrm
 from .bounds import frame_length_lower_bound
 from .communication_graph import build_communication_graph
 from .config import (
@@ -598,6 +599,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vera-tdma",
         description="Generate and independently verify a VERA-TDMA schedule.",
+        epilog="'vera-tdma rrm --help' describes the Wi-Fi channel planner.",
     )
     parser.add_argument(
         "--input",
@@ -636,8 +638,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point; returns a process exit code."""
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    if arguments[:1] == ["rrm"]:
+        return cli_rrm.main(arguments[1:])
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
     if args.exact_max_nodes is not None and args.exact_max_nodes < 1:
         print("error: --exact-max-nodes must be a positive integer", file=sys.stderr)
         return 2

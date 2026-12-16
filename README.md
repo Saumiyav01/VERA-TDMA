@@ -8,12 +8,12 @@ verifier has approved it. It has two parts:
 | Part | What it does | Status |
 | --- | --- | --- |
 | **TDMA** | Gives every node of a static network a time slot, with no conflicts within two hops and as few slots as possible | Released in v0.2.0, with a command line |
-| **RRM** (radio resource management) | Plans channel, width and power mode for Wi-Fi 7 access points at 2.4, 5 and 6 GHz | In development, Python only |
+| **RRM** (radio resource management) | Plans channel, width and power mode for Wi-Fi 7 access points at 2.4, 5 and 6 GHz | Released in v0.3.0, with a command line (`rrm`) |
 
 What RRM has today: the data model, US channel rules, the interference engine,
-the independent plan verifier, the cost function, the solvers and synthetic test
-sites. Its publication gate and `rrm` command are still to come, as are the Wi-Fi 8
-(802.11bn) coordination proposals. EMANE integration is not implemented. The full
+the independent plan verifier, the cost function, the solvers, the publication
+gate, the `rrm` command and synthetic test sites. The Wi-Fi 8 (802.11bn)
+coordination proposals are still to come. EMANE integration is not implemented. The full
 design is in
 [docs/VERA_RRM_PROPOSAL_v2.md](docs/VERA_RRM_PROPOSAL_v2.md).
 
@@ -50,7 +50,7 @@ SciPy) speeds up neighbor search, `cpsat` (OR-Tools) adds the CP-SAT solver, and
 | `src/vera_tdma/verify/` | The independent TDMA and RRM verifiers; a test forbids them to import solver code |
 | `src/vera_tdma/rrm/` | RRM data model, channel tables (`data/`), interference engine, cost function and solvers |
 | `src/vera_tdma/io/` | Loaders for coordinates, RSSI matrices and site files |
-| `benchmarks/` | Scaling benchmark with its log, and RRM site generators |
+| `benchmarks/` | Scaling benchmark with its log, RRM site generators, and the derivation of the interference ramp |
 | `experiments/` | TDMA topology families and the frozen-baseline generator |
 | `docs/` | Design proposal and decision records |
 
@@ -195,9 +195,43 @@ Output includes canonical SHA-256 input and schedule hashes, network and schedul
 metrics, verification details, and the slot-by-node matrix. The conflict-free
 success lines are printed only after the independent verifier returns valid.
 
-# RRM planner (in development)
+# RRM planner
 
-There is no `rrm` command yet. These modules are ready to use from Python:
+The `rrm` command plans the channel, width and power mode of every radio of a site:
+
+```
+python -m vera_tdma rrm --site site.json --solver tabu --output plan.json
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--site` | Site file in the JSON form of `SitePlan.to_json` (required) |
+| `--rssi` | Neighbor reports, JSON or CSV; they replace all reports in the site file |
+| `--isolation` | Chassis isolation: a packaged SKU, or the path of a YAML file like `isolation_default.yaml` |
+| `--solver` | `greedy`, `tabu` (default), or `cpsat`: the tabu search, then CP-SAT |
+| `--budget-seconds` | Time for the solver (default 2.0). Loading OR-Tools and verifying come on top |
+| `--now` | Time at which radar and AFC rules apply, ISO 8601 with a time zone (default: the current time) |
+| `--output` | Write the plan as JSON, only if one is published |
+
+### What gets published
+
+1. The solver's plan, if the independent verifier passes it and its exact cost is
+   below that of the live plan.
+2. Otherwise the live plan, if it passes the same audit. If some radio has no live
+   option, the greedy plan takes its place.
+3. Otherwise nothing: the report says `PLAN WITHHELD`, `--output` is not written
+   and the exit status is 1.
+
+A plan that costs less than the bound its solver proved means the solver is wrong:
+nothing is published and the exit status is 4. Status 2 is invalid input.
+
+The manifest holds hashes of the site, the RSSI reports and every rule table, the
+weights, the solver settings, `now` and the code version. Pass `--now` to get the
+same `manifest_sha256` again. If the solver status is `BUDGET_STOP`, the clock ended
+the search, and another run with the same manifest may find another plan;
+`plan_sha256` identifies the plan itself.
+
+### Use from Python
 
 | Module | Provides |
 | --- | --- |
@@ -207,6 +241,7 @@ There is no `rrm` command yet. These modules are ready to use from Python:
 | `vera_tdma.rrm.objective` | The integer cost the solvers minimize; never below the verifier's exact cost |
 | `vera_tdma.rrm.solvers.heuristic` | `solve_heuristic`: greedy construction, then tabu search |
 | `vera_tdma.rrm.solvers.cpsat_rrm` | `solve_rrm`: the heuristic, then CP-SAT on the whole site (up to 25 radios) or on neighborhoods |
+| `vera_tdma.core.gate` | `evaluate_rrm_publication`: solve, verify, and decide what may be published |
 | `vera_tdma.verify.rrm_verifier` | `verify_rrm_plan`: every rule violation in a plan, and its exact cost |
 | `vera_tdma.io.loaders` | `load_site_plan` and `load_rssi_matrix` |
 | `benchmarks/generators.py` | Seeded sites: `multi_floor_office`, `auditorium`, `warehouse`, `mixed_eirp_duty` |
@@ -237,9 +272,17 @@ check EIRP limits; `verify_rrm_plan` does.
 solver's own cost; the verifier's exact cost can be slightly lower, because the
 solver assumes the worst case for radios that cannot puncture.
 
-Not calibrated yet: the 10 dB ramp below each detection threshold is a
-placeholder, as are the default cost weights, and the default chassis isolation
-table holds synthetic values. None of these should be used for a real deployment.
+### Calibration
+
+Signals below a detection threshold still cost airtime. How much comes from
+`data/interference_ramp_us.yaml`, which `benchmarks/calibrate_ramp.py` derives from
+a model of 802.11ax deferral and rate selection. The manifest records it as
+`ramp_calibrated: true` with the basis "analytic 802.11ax deferral and MCS model,
+not measured": it has not been compared with chipset data or a packet simulation.
+`--sensitivity` shows how far each assumption moves the curve.
+
+The default cost weights are still placeholders, and the default chassis isolation
+table holds synthetic values. Do not use either for a real deployment.
 
 ### RSSI files
 

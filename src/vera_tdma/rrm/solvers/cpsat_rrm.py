@@ -29,6 +29,7 @@ from importlib.util import find_spec
 from itertools import combinations, pairwise
 from typing import Any
 
+from ..channels import IsolationTable
 from ..interference import DEFAULT_PATH_LOSS, PathLossModel
 from ..model import ChannelOption, RrmWeights, SitePlan
 from .heuristic import search
@@ -76,6 +77,7 @@ def solve_rrm(
     weights: RrmWeights,
     *,
     model: PathLossModel = DEFAULT_PATH_LOSS,
+    isolation: IsolationTable | None = None,
     deadline: float | None = None,
     seed: int = 0,
     deterministic: bool = True,
@@ -88,12 +90,13 @@ def solve_rrm(
     build gives the same plan unless the status is ``BUDGET_STOP``. Otherwise all
     cores are used and the search goes on until the deadline, which is required.
 
-    Without OR-Tools, or without the time to load it, the heuristic plan is returned. Raises ``RrmSolverError`` if
-    no plan that satisfies every rule was found.
+    Without OR-Tools, or without the time to load it, the heuristic plan is
+    returned. Raises ``RrmSolverError`` if no plan that satisfies every rule was
+    found.
     """
     if not deterministic and deadline is None:
         raise ValueError("a search that is not deterministic needs a deadline")
-    problem = RrmProblem(site, now, weights, model)
+    problem = RrmProblem(site, now, weights, model, isolation)
     available = find_spec("ortools") is not None
     plan: list[int] | None = None
     greedy_cost = heuristic_cost = None
@@ -137,6 +140,12 @@ def solve_rrm(
         rounds=run.rounds,
         used_cpsat=cp_model is not None,
     )
+
+
+def preload() -> None:
+    """Import OR-Tools if it is installed, so that no deadline has to pay for it."""
+    if find_spec("ortools") is not None:
+        _load_cp_model()
 
 
 def _load_cp_model() -> Any:
@@ -200,6 +209,8 @@ class _Run:
             self.bound = bound if self.plan is None else min(bound, self.problem.cost(self.plan))
 
     def _proven_bound(self, answer: Any, solver: Any) -> int | None:
+        if solver is None:
+            return None
         bound, best = solver.BestObjectiveBound(), solver.ObjectiveValue()
         if answer == self.cp_model.UNKNOWN and bound == best == 0:
             return None  # stopped before it had any bound; zero is only the default
@@ -229,7 +240,10 @@ class _Run:
     def _solve(
         self, free: Iterable[int], work: float, deadline: float | None
     ) -> tuple[Any, Any]:
-        """Optimize the radios in ``free`` and keep the answer if it is better."""
+        """Optimize the radios in ``free`` and keep the answer if it is better.
+
+        The solver is ``None`` if building the model took all the time there was.
+        """
         built = _Model(self.problem, self.cp_model, sorted(free), self.plan)
         solver = self.cp_model.CpSolver()
         solver.parameters.random_seed = self.seed
@@ -242,7 +256,7 @@ class _Run:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self.cut_short = True
-                return self.cp_model.UNKNOWN, solver
+                return self.cp_model.UNKNOWN, None
             solver.parameters.max_time_in_seconds = remaining
         answer = solver.Solve(built.model)
         if _expired(deadline):

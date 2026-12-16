@@ -10,6 +10,7 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Iterable
+from datetime import datetime
 from fractions import Fraction
 from functools import lru_cache
 from importlib import metadata
@@ -18,9 +19,13 @@ from typing import Any
 
 from ..config import AppConfig
 from ..ordering import natural_sort_key
+from ..rrm.channels import IsolationTable, load_table
+from ..rrm.interference import InterferenceGraph, PathLossModel
+from ..rrm.model import RrmWeights, SitePlan
 from .node import Node, exact_value
 
 MANIFEST_SCHEMA = "vera-tdma-manifest/1"
+RRM_MANIFEST_SCHEMA = "vera-rrm-manifest/1"
 
 # File locations do not influence a schedule and differ between machines.
 _UNHASHED_SECTIONS = ("paths",)
@@ -78,6 +83,50 @@ def build_manifest(
         "package_version": _version("vera-tdma"),
         "git_sha": git_sha(),
         "ortools_version": _version("ortools") if cpsat_ran else None,
+    }
+
+
+def build_rrm_manifest(
+    site: SitePlan,
+    now: datetime,
+    weights: RrmWeights,
+    *,
+    solver: str,
+    budget_seconds: float,
+    model: PathLossModel,
+    isolation: IsolationTable,
+) -> dict[str, Any]:
+    """Return the manifest of an RRM run: everything that goes in, nothing that comes out.
+
+    The clock can end a search early, so two runs with one manifest may still
+    publish different plans. The result says when that happened.
+    """
+    data = site.to_dict()
+    interference = InterferenceGraph({}, model).metadata()
+    rules = {"+".join(bands): dataclasses.asdict(rule) for bands, rule in isolation.rules.items()}
+    return {
+        "schema": RRM_MANIFEST_SCHEMA,
+        "site_id": site.site_id,
+        "site_sha256": canonical_sha256(data),
+        "rssi_sha256": canonical_sha256(data["measured_rssi_qdbm"]),
+        "now": now.isoformat(),
+        "region": site.region,
+        # A table's version is the hash of its content, so it cannot go stale.
+        "tables_sha256": {
+            "channels": canonical_sha256(load_table("channels", site.region)),
+            "puncturing": canonical_sha256(load_table("puncturing", "80211be")),
+            "interference_ramp": canonical_sha256(load_table("interference_ramp", "us")),
+            "isolation": canonical_sha256(rules),
+        },
+        "isolation_sku": isolation.sku,
+        "weights": weights.to_dict(),
+        "weights_calibrated": False,
+        "ramp_calibrated": interference["ramp_calibrated"],
+        "interference": interference,
+        "solver": {"name": solver, "budget_seconds": _portable(budget_seconds)},
+        "package_version": _version("vera-tdma"),
+        "git_sha": git_sha(),
+        "ortools_version": _version("ortools") if solver == "cpsat" else None,
     }
 
 

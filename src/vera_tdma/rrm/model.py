@@ -338,16 +338,18 @@ class Violation(_Record):
 
 @dataclass(frozen=True)
 class PlanResult(_Record):
-    """Outcome of a planning run. Costs are the objective scaled by 1,000.
+    """Outcome of a planning run. Costs are in milli 20 MHz-equivalent airtime.
 
-    ``proven_bound_milli`` is set only when a solver proved a lower bound.
+    ``cost_milli`` and ``live_cost_milli`` are the verifier's exact costs.
+    ``heuristic_cost_milli`` and ``proven_bound_milli`` are in the solver's own,
+    more cautious cost, and ``None`` if no solver produced them.
     """
 
     status: PlanStatus
     assignment: Mapping[str, ChannelOption]
     cost_milli: int
     live_cost_milli: int | None
-    heuristic_cost_milli: int
+    heuristic_cost_milli: int | None
     proven_bound_milli: int | None
     manifest_sha256: str
     violations: tuple[Violation, ...]
@@ -361,7 +363,7 @@ class PlanResult(_Record):
         _set(self, "assignment", MappingProxyType(assignment))
         _integer(self.cost_milli, "cost_milli")
         _optional_integer(self.live_cost_milli, "live_cost_milli")
-        _integer(self.heuristic_cost_milli, "heuristic_cost_milli")
+        _optional_integer(self.heuristic_cost_milli, "heuristic_cost_milli")
         _optional_integer(self.proven_bound_milli, "proven_bound_milli")
         _identifier(self.manifest_sha256, "manifest_sha256")
         _tuple_of(self.violations, Violation, "violations")

@@ -280,10 +280,10 @@ def test_fallback_uses_real_blocks_only():
 def test_loss_depends_on_width_power_and_duty_cycle():
     # An 80 MHz transmission is detected at -76 dBm (-304) rather than -82 dBm.
     assert loss(option("5g", 80, 40), option("5g", 20, 36), rssi=-304) == 1000
-    assert loss(option("5g", 80, 40), option("5g", 20, 36), rssi=-308) == 900
+    assert loss(option("5g", 80, 40), option("5g", 20, 36), rssi=-308) == 912
     assert loss(option("5g", 20, 36), option("5g", 20, 36), rssi=-308) == 1000
     assert loss(option("5g", 20, 36), option("5g", 20, 36), duty=250) == 250
-    assert loss(option("5g", 20, 44), option("5g", 80, 36), rssi=-289) == 2 * 975
+    assert loss(option("5g", 20, 44), option("5g", 80, 36), rssi=-289) == 2 * 990
 
 
 def test_punctured_channels_neither_cause_nor_suffer_interference():

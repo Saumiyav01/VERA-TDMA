@@ -11,13 +11,14 @@ whose ``log10`` is correctly rounded, so results are the same on every platform.
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import ROUND_FLOOR, Context, Decimal, localcontext
-from functools import lru_cache
-from itertools import combinations
+from functools import cache, lru_cache
+from itertools import combinations, pairwise
 from types import MappingProxyType
 from typing import Any, Literal, get_args
 
 from ..core.node import Node
 from ..core.spatial import candidate_pairs
+from .channels import load_table
 from .model import BANDS, Band, Radio, SitePlan, WidthMhz
 
 # Signal-detect threshold on v's primary 20 MHz, by the width of u's transmission:
@@ -31,16 +32,23 @@ SECONDARY_THRESHOLD_QDBM = -288
 # radios modelled here are Wi-Fi, for which the lower signal-detect level decides.
 ENERGY_DETECT_QDBM = -248
 
-# Below a threshold the loss falls linearly to zero over 10 dB. The width is a
-# placeholder, not a measurement, until the ramp is calibrated (T2.10).
-RAMP_QDB = 40
-RAMP_CALIBRATED = False
-
 # A pair is dropped when its four largest weights together stay below this.
 PRUNE_BELOW_MILLI = 40
 
 _DECIMAL = Context(prec=28)
 _WIDTHS: tuple[WidthMhz, ...] = get_args(WidthMhz)
+
+
+@dataclass(frozen=True)
+class Ramps:
+    """Loss below each kind of threshold, from ``data/interference_ramp_us.yaml``.
+
+    Entry ``i`` is the loss in milli at ``i`` quarter-dB below the threshold; past
+    the end there is none.
+    """
+
+    primary: tuple[int, ...]
+    secondary: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -95,11 +103,14 @@ class InterferenceGraph:
 
     def metadata(self) -> dict[str, Any]:
         """Every parameter behind the weights, for the run manifest."""
+        ramps = load_table("interference_ramp", "us")
         return {
             "primary_threshold_qdbm": {str(w): t for w, t in PRIMARY_THRESHOLD_QDBM.items()},
             "secondary_threshold_qdbm": SECONDARY_THRESHOLD_QDBM,
-            "ramp_qdb": RAMP_QDB,
-            "ramp_calibrated": RAMP_CALIBRATED,
+            "primary_ramp": {str(below): milli for below, milli in ramps["primary"].items()},
+            "secondary_ramp": {str(below): milli for below, milli in ramps["secondary"].items()},
+            "ramp_calibrated": ramps["calibrated"],
+            "ramp_basis": ramps["basis"],
             "prune_below_milli": PRUNE_BELOW_MILLI,
             "reference_loss_qdb": dict(self.model.reference_loss_qdb),
             "exponent_milli": self.model.exponent_milli,
@@ -108,10 +119,41 @@ class InterferenceGraph:
         }
 
 
-def airtime_loss_milli(rssi_qdbm: int, threshold_qdbm: int, duty_cycle_milli: int) -> int:
-    """Full loss at the threshold, none ``RAMP_QDB`` below it, linear between."""
-    above_floor = min(max(rssi_qdbm - (threshold_qdbm - RAMP_QDB), 0), RAMP_QDB)
-    return _divide(above_floor * duty_cycle_milli, RAMP_QDB)
+@cache
+def load_ramps() -> Ramps:
+    """The ramps for IEEE 802.11 receivers, which are the same in every region."""
+    data = load_table("interference_ramp", "us")
+    return Ramps(parse_ramp(data["primary"]), parse_ramp(data["secondary"]))
+
+
+def parse_ramp(points: Mapping[int, int]) -> tuple[int, ...]:
+    """Expand ``{quarter-dB below the threshold: milli}`` to one entry per step.
+
+    A ramp starts at full loss, ends at none and never rises, so a weaker signal
+    can never cost more than a stronger one.
+    """
+    offsets = list(points)
+    values = list(points.values())
+    if not all(type(number) is int for number in (*offsets, *values)):
+        raise ValueError("a ramp must map integers to integers")
+    if len(points) < 2 or offsets[0] != 0 or values[0] != 1000 or values[-1] != 0:
+        raise ValueError("a ramp must run from 1000 at 0 down to 0")
+    if any(b <= a for a, b in pairwise(offsets)) or any(b > a for a, b in pairwise(values)):
+        raise ValueError("a ramp must list increasing offsets and never rise")
+    ramp = [1000]
+    for (a, high), (b, low) in pairwise(points.items()):
+        ramp += [
+            _divide(high * (b - i) + low * (i - a), b - a) for i in range(a + 1, b + 1)
+        ]
+    return tuple(ramp)
+
+
+def airtime_loss_milli(
+    rssi_qdbm: int, threshold_qdbm: int, duty_cycle_milli: int, ramp: tuple[int, ...]
+) -> int:
+    """Full loss at the threshold and above, less below it as the ramp says."""
+    below = max(threshold_qdbm - rssi_qdbm, 0)
+    return _divide(ramp[below] * duty_cycle_milli, 1000) if below < len(ramp) else 0
 
 
 def path_loss_qdb(
@@ -191,16 +233,19 @@ def _weight(site: SitePlan, model: PathLossModel, u: Radio, v: Radio) -> Directe
         rssi = max(rssi, at_client)
     if rssi is None:
         return DirectedWeight(None, source, MappingProxyType(dict.fromkeys(_WIDTHS, 0)), 0)
+    ramps = load_ramps()
     return DirectedWeight(
         rssi_qdbm=rssi,
         source=source,
         primary_milli=MappingProxyType(
             {
-                width: airtime_loss_milli(rssi, threshold, u.duty_cycle_milli)
+                width: airtime_loss_milli(rssi, threshold, u.duty_cycle_milli, ramps.primary)
                 for width, threshold in PRIMARY_THRESHOLD_QDBM.items()
             }
         ),
-        secondary_milli=airtime_loss_milli(rssi, SECONDARY_THRESHOLD_QDBM, u.duty_cycle_milli),
+        secondary_milli=airtime_loss_milli(
+            rssi, SECONDARY_THRESHOLD_QDBM, u.duty_cycle_milli, ramps.secondary
+        ),
     )
 
 
@@ -266,13 +311,16 @@ def _pairs_to_check(
 def _reach_m(model: PathLossModel, radios: list[Radio]) -> float:
     """Distance beyond which path loss leaves every weight at zero.
 
-    The strongest radio must fall to the bottom of the lowest ramp at the client
+    The strongest radio must fall to the bottom of the lower ramp at the client
     nearest to it. Floors only add loss. Rounding to quarter-dB moves each loss
     by at most half a step, which the two extra steps more than cover.
     """
     band = radios[0].band
     strongest = max(radio.eirp_qdbm for radio in radios)
-    silent = strongest - (PRIMARY_THRESHOLD_QDBM[20] - RAMP_QDB)
+    silent = strongest - min(
+        PRIMARY_THRESHOLD_QDBM[20] - len(load_ramps().primary),
+        SECONDARY_THRESHOLD_QDBM - len(load_ramps().secondary),
+    )
     with localcontext(_DECIMAL):
         cell = max(
             (

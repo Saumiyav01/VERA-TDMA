@@ -304,6 +304,16 @@ def test_cpsat_stopped_at_once_proves_nothing():
 
 
 @needs_cpsat
+def test_time_may_run_out_while_the_model_is_built():
+    site = site_of("warehouse", 8)
+    with patch.object(cpsat_rrm, "_EXACT_SHARE", 0.0):
+        result = solve_rrm(site, NOW, WEIGHTS, deadline=in_seconds(30))
+    check(site, result)
+    assert (result.status, result.proven_bound_milli) == ("BUDGET_STOP", None)
+    assert result.used_cpsat
+
+
+@needs_cpsat
 def test_only_the_default_bound_is_rejected():
     cp_model = cpsat_rrm._load_cp_model()
     problem = RrmProblem(site_of("warehouse", 8), NOW, WEIGHTS)

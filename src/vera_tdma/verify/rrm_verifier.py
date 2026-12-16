@@ -14,7 +14,12 @@ from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from functools import lru_cache
 from itertools import combinations
 
-from ..rrm.channels import ChannelTable, load_channel_table, load_isolation_table
+from ..rrm.channels import (
+    ChannelTable,
+    IsolationTable,
+    load_channel_table,
+    load_isolation_table,
+)
 from ..rrm.interference import DEFAULT_PATH_LOSS, PathLossModel, build_interference
 from ..rrm.model import ChannelOption, Radio, RrmWeights, SitePlan, Violation, utc
 
@@ -59,8 +64,11 @@ def verify_rrm_plan(
     now: datetime,
     weights: RrmWeights,
     model: PathLossModel = DEFAULT_PATH_LOSS,
+    isolation: IsolationTable | None = None,
 ) -> RrmVerificationResult:
     """Check ``assignment`` against every rule and recompute its cost.
+
+    Without ``isolation`` the packaged table of the site's SKU applies.
 
     Raises ``ValueError`` if the site itself cannot be evaluated: an unknown
     region or SKU, or a radio without any interference data.
@@ -85,7 +93,9 @@ def verify_rrm_plan(
     known = {radio.radio_id for radio in site.radios}
     for radio_id in sorted(set(assignment) - known):
         violations.append(Violation(UNKNOWN_RADIO, radio_id, "not a radio of this site"))
-    violations += _isolation_violations(site, usable, table)
+    violations += _isolation_violations(
+        site, usable, table, isolation or load_isolation_table(site.sku)
+    )
 
     if len(usable) < len(site.radios):
         return RrmVerificationResult(tuple(violations))
@@ -212,13 +222,15 @@ def _standard_power_violations(
 
 
 def _isolation_violations(
-    site: SitePlan, usable: Mapping[str, ChannelOption], table: ChannelTable
+    site: SitePlan,
+    usable: Mapping[str, ChannelOption],
+    table: ChannelTable,
+    isolation: IsolationTable,
 ) -> Iterator[Violation]:
     """Pairs of radios in one chassis. In a reduced tier both must back off.
 
     The backoff counts from the EIRP limit of each radio's own option.
     """
-    isolation = load_isolation_table(site.sku)
     for first, second in combinations(site.radios, 2):
         if first.ap_id != second.ap_id:
             continue
@@ -230,7 +242,7 @@ def _isolation_violations(
             yield _violation(
                 CHASSIS_ISOLATION,
                 first,
-                f"SKU {site.sku} has no isolation rule for {first.band} with {second.band}",
+                f"SKU {isolation.sku} has no isolation rule for {first.band} with {second.band}",
                 other=second.radio_id,
             )
             continue

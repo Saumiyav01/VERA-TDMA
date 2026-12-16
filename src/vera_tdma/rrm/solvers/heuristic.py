@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from operator import add, sub
 
+from ..channels import IsolationTable
 from ..interference import DEFAULT_PATH_LOSS, PathLossModel
 from ..model import ChannelOption, RrmWeights, SitePlan
 from .problem import RrmProblem, RrmSolverError
@@ -44,6 +45,7 @@ def solve_heuristic(
     weights: RrmWeights,
     *,
     model: PathLossModel = DEFAULT_PATH_LOSS,
+    isolation: IsolationTable | None = None,
     deadline: float | None = None,
     seed: int = 0,
 ) -> HeuristicResult:
@@ -53,7 +55,7 @@ def solve_heuristic(
     completed, whatever the deadline. Raises ``RrmSolverError`` if no plan that
     satisfies every rule was found.
     """
-    problem = RrmProblem(site, now, weights, model)
+    problem = RrmProblem(site, now, weights, model, isolation)
     found = search(problem, deadline, seed)
     return HeuristicResult(
         assignment=problem.assignment(found.plan),
