@@ -1,25 +1,81 @@
 # VERA-TDMA
 
-VERA-TDMA is a centralized TDMA schedule planner for static radio topologies.
-It builds an undirected communication graph (inclusive Euclidean range, default
-500 m), the Distance-2 conflict graph, a DSATUR schedule, class-elimination and
-Kempe-chain refinement, an independent verifier, an exact reference solver and
-proven lower bounds. EMANE integration is not implemented.
+[![CI](https://github.com/Saumiyav01/VERA-TDMA/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saumiyav01/VERA-TDMA/actions/workflows/ci.yml)
+
+A centralized radio planner that publishes a plan only after an independent
+verifier has approved it. It has two parts:
+
+| Part | What it does | Status |
+| --- | --- | --- |
+| **TDMA** | Gives every node of a static network a time slot, with no conflicts within two hops and as few slots as possible | Released in v0.2.0, with a command line |
+| **RRM** (radio resource management) | Plans channel, width and power mode for Wi-Fi 7 access points at 2.4, 5 and 6 GHz | In development, Python only |
+
+What RRM has today: the data model, US channel rules, the interference engine and
+synthetic test sites. Its verifier, cost function, solver and `rrm` command are
+still to come, as are the Wi-Fi 8 (802.11bn) coordination proposals. EMANE
+integration is not implemented. The full design is in
+[docs/VERA_RRM_PROPOSAL_v2.md](docs/VERA_RRM_PROPOSAL_v2.md).
+
+Shared principles:
+
+- **Exact decisions.** Coordinates are decimals and powers are whole quarter-dBm,
+  so no threshold depends on floating-point rounding.
+- **Fail closed.** A plan that cannot be verified is not published.
+- **Reproducible.** The same input gives the same result and the same SHA-256
+  hashes on Linux and Windows.
+- **Honest numbers.** A result is called optimal only when that is proven;
+  otherwise the gap to a proven bound is reported.
+
+## Quick start
+
+Python 3.10 or newer:
+
+```powershell
+python -m pip install -e ".[dev,fast,cpsat]"
+python -m vera_tdma --input data/sample_16_nodes_grid.json
+```
+
+Only NetworkX and PyYAML are required. The extras are optional: `fast` (NumPy and
+SciPy) speeds up neighbor search, `cpsat` (OR-Tools) adds the CP-SAT solver, and
+`dev` has the test tools.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `src/vera_tdma/` | TDMA pipeline and command line (`cli.py`) |
+| `src/vera_tdma/core/` | Node IDs, graphs, manifest and publication gate |
+| `src/vera_tdma/tdma/`, `scheduling/`, `optimization/` | Range decisions, DSATUR, class elimination, Kempe chains and exact solvers |
+| `src/vera_tdma/verify/` | The independent verifier; a test forbids it to import solver code |
+| `src/vera_tdma/rrm/` | RRM data model, channel tables (`data/`) and interference engine |
+| `src/vera_tdma/io/` | Loaders for coordinates, RSSI matrices and site files |
+| `benchmarks/` | Scaling benchmark with its log, and RRM site generators |
+| `experiments/` | TDMA topology families and the frozen-baseline generator |
+| `docs/` | Design proposal and decision records |
 
 ## Development
 
-Install the package and run the tests:
+CI runs these on Linux and Windows with Python 3.10 to 3.13, and all must pass:
 
 ```powershell
-python -m pip install -e .
-python -m unittest discover -s tests -v
+ruff check .
+mypy --strict src
+pytest -q
 ```
 
-Run the benchmark summary (writes `experiments/results/`):
+Benchmarks:
 
 ```powershell
-python experiments/run_benchmarks.py --seeds 5 --sizes 16 30 60
+python benchmarks/scale.py --sizes 100 250 500 1000   # stage timings, appended to benchmarks/log.csv
+python experiments/run_benchmarks.py --seeds 5 --sizes 16 30 60   # writes experiments/results/
 ```
+
+# TDMA planner
+
+The planner builds the communication graph (nodes within range, 500 m by
+default), then the Distance-2 conflict graph, in which nodes up to two hops apart
+must not share a slot. DSATUR gives a first schedule, and class elimination and
+Kempe chains try to shorten it. The independent verifier then checks the result.
 
 ## Configuration
 
@@ -58,16 +114,14 @@ must be non-empty and unique. Distinct nodes may share a coordinate; loading
 them emits a `CoLocatedNodesWarning`. Loaded nodes are returned in
 case-sensitive natural order, so `Node2` precedes `Node10`.
 
-## Production CLI
-
-Run the production pipeline with:
+## Command line
 
 ```powershell
-python -m vera_tdma --input data/nodes.json
-python -m vera_tdma --input data/nodes.json --output outputs/result.json --exact
+python -m vera_tdma --input data/sample_16_nodes_grid.json
+python -m vera_tdma --input data/sample_16_nodes_grid.json --output result.json --exact
 ```
 
-The CLI reads the JSON and CSV formats described above with the same loader
+`--input` defaults to `data/nodes.json`, which is yours to create. The CLI reads the JSON and CSV formats described above with the same loader
 (files without a `.csv` extension are read as JSON).
 
 Node identifiers must be non-empty, unique and free of leading or trailing
@@ -132,11 +186,58 @@ scheduler used; any difference withholds the schedule.
 
 `data/example_optimizer_helps.json` is a 14-node topology where DSATUR needs 8
 slots and class elimination reaches the proven optimum of 7.
-`data/sample_16_nodes_grid.json` is a 4x4 grid at 300 m spacing (a sample, not
-the assignment's own coordinates). Kempe refinement rarely changes the result
+`data/sample_16_nodes_grid.json` is a 4x4 grid at 300 m spacing. Kempe refinement rarely changes the result
 on dense Distance-2 conflict graphs; the report states how many Kempe moves were
 attempted and accepted.
 
 Output includes canonical SHA-256 input and schedule hashes, network and schedule
 metrics, verification details, and the slot-by-node matrix. The conflict-free
 success lines are printed only after the independent verifier returns valid.
+
+# RRM planner (in development)
+
+There is no `rrm` command yet. These modules are ready to use from Python:
+
+| Module | Provides |
+| --- | --- |
+| `vera_tdma.rrm.model` | Validated, immutable `SitePlan`, `Radio`, `ChannelOption`, `AfcGrant` and `PlanResult`, with exact JSON round trips |
+| `vera_tdma.rrm.channels` | US channels, bonding blocks, 802.11be puncturing patterns, and the options a radio may use now (`allowed_options`) |
+| `vera_tdma.rrm.interference` | The airtime each radio can cost another, from measured RSSI or path loss |
+| `vera_tdma.io.loaders` | `load_site_plan` and `load_rssi_matrix` |
+| `benchmarks/generators.py` | Seeded sites: `multi_floor_office`, `auditorium`, `warehouse`, `mixed_eirp_duty` |
+
+For example, from the repository root:
+
+```python
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, "benchmarks")
+from generators import generate_site
+
+from vera_tdma.rrm.channels import allowed_options
+from vera_tdma.rrm.interference import build_interference
+
+site = generate_site("multi_floor_office", n_aps=20, seed=0)
+options = allowed_options(site.radios[0], site, datetime.now(timezone.utc))
+graph = build_interference(site)
+print(len(options), "legal options;", len(graph.weights), "directed interference weights")
+```
+
+`allowed_options` applies the DFS non-occupancy and AFC rules recorded in
+[decision 001](docs/decisions/001-regulatory-channel-rules.md). It does not yet
+check EIRP limits.
+
+Not calibrated yet: the 10 dB ramp below each detection threshold is a
+placeholder, and the default chassis isolation table holds synthetic values.
+Neither should be used for a real deployment.
+
+### RSSI files
+
+Neighbor reports name their unit, because `-82` could be dBm or quarter-dBm. In
+CSV the header is `source,receiver,rssi_dbm` or `source,receiver,rssi_qdbm`. In
+JSON:
+
+```json
+{"unit": "dbm", "rssi": {"ap1-5g": {"ap2-5g": -71.25}}}
+```
