@@ -13,6 +13,11 @@ dependencies = [
     "PyYAML>=6.0",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest", "hypothesis", "ruff", "mypy", "types-PyYAML", "pre-commit"]
+fast = ["numpy", "scipy"]
+cpsat = ["ortools"]
+
 [project.scripts]
 vera-tdma = "vera_tdma.cli:main"
 
