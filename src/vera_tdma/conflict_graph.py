@@ -24,13 +24,10 @@ def build_conflict_graph(communication_graph: nx.Graph) -> nx.Graph:
         (node, dict(communication_graph.nodes[node])) for node in ordered_nodes
     )
 
+    neighbors = {node: set(communication_graph.neighbors(node)) for node in ordered_nodes}
     for first, second in combinations(ordered_nodes, 2):
-        direct = communication_graph.has_edge(first, second)
-        witnesses = sorted(
-            set(communication_graph.neighbors(first))
-            & set(communication_graph.neighbors(second)),
-            key=natural_sort_key,
-        )
+        direct = second in neighbors[first]
+        witnesses = sorted(neighbors[first] & neighbors[second], key=natural_sort_key)
         if direct or witnesses:
             if direct and witnesses:
                 conflict_type = "direct_and_two_hop"

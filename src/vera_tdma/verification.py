@@ -324,7 +324,8 @@ def _derive_geometry(
     }
     limit_squared = (range_numerator * (scale // range_denominator)) ** 2
     position = {node_id: index for index, node_id in enumerate(node_ids)}
-    neighbors: dict[str, set[str]] = {node_id: set() for node_id in node_ids}
+    # Pairs are visited in natural order, so every list is in natural order too.
+    neighbors: dict[str, list[str]] = {node_id: [] for node_id in node_ids}
     distance_by_pair: dict[tuple[str, str], float] = {}
     direct_pairs = 0
     for index, first_id in enumerate(node_ids):
@@ -340,15 +341,15 @@ def _derive_geometry(
             if distance_squared < limit_squared or (
                 inclusive and distance_squared == limit_squared
             ):
-                neighbors[first_id].add(second_id)
-                neighbors[second_id].add(first_id)
+                neighbors[first_id].append(second_id)
+                neighbors[second_id].append(first_id)
                 direct_pairs += 1
 
     # Hop distance <= 2 by explicit path expansion u - w - v. ``witness`` maps
     # a pair (in natural order) to its smallest shared receiver.
     witness: dict[tuple[str, str], str] = {}
     for first_id in node_ids:
-        for middle_id in sorted(neighbors[first_id], key=natural_sort_key):
+        for middle_id in neighbors[first_id]:
             for second_id in neighbors[middle_id]:
                 if second_id == first_id or position[first_id] > position[second_id]:
                     continue

@@ -60,19 +60,9 @@ class BoundaryPolicyTests(unittest.TestCase):
         graph = build_communication_graph(nodes, 250.0)
         conflict = build_conflict_graph(graph)
         coloring, _ = dsatur_color(conflict)
-        # These used to raise "initial coloring failed verification" because the
-        # optimizers always verified with the default 500 m range.
         eliminated = eliminate_classes(conflict, coloring)
         refined = kempe_refine(conflict, eliminated.coloring)
-        self.assertTrue(refined.final_verification.valid)
         self.assertTrue(verify_schedule(nodes, refined.coloring, 250.0).valid)
-
-    def test_explicit_range_overrides_graph_metadata(self):
-        nodes = [Node("A", 0, 0), Node("B", 200, 0)]
-        conflict = build_conflict_graph(build_communication_graph(nodes, 250.0))
-        coloring, _ = dsatur_color(conflict)
-        result = eliminate_classes(conflict, coloring, communication_range_m=250.0)
-        self.assertTrue(result.final_verification.valid)
 
     def linked_by_scheduler_and_verifier(self, nodes, inclusive, range_m=500.0):
         linked = build_communication_graph(nodes, range_m, inclusive).number_of_edges() == 1

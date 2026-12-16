@@ -10,7 +10,7 @@ Both bounds are valid for the Distance-2 conflict graph ``C = G^2``:
 
 import networkx as nx
 
-from .ordering import natural_sort_key
+from .core.indexed_graph import IndexedGraph, as_indexed
 
 _MAX_CLIQUE_SEEDS = 32
 
@@ -22,45 +22,40 @@ def closed_neighborhood_lower_bound(communication_graph: nx.Graph) -> int:
     return max(degree for _, degree in communication_graph.degree) + 1
 
 
-def greedy_clique(conflict_graph: nx.Graph) -> tuple[tuple[str, ...], int]:
+def greedy_clique(
+    conflict_graph: nx.Graph | IndexedGraph,
+) -> tuple[tuple[str, ...], int]:
     """Deterministically grow cliques and return the best one with a step count.
 
     The step count is the number of vertices added across all attempts and is
     reported so callers can account for the bounding effort.
     """
-    nodes = sorted(
-        conflict_graph.nodes,
-        key=lambda node: (-conflict_graph.degree[node], natural_sort_key(node)),
-    )
-    best: tuple[str, ...] = ()
+    graph = as_indexed(conflict_graph)
+    neighbors = [set(adjacent) for adjacent in graph.adjacency]
+    nodes = sorted(range(graph.num_nodes), key=lambda v: (-len(neighbors[v]), v))
+    best: list[int] = []
     steps = 0
     for seed in nodes[:_MAX_CLIQUE_SEEDS]:
         clique = [seed]
         steps += 1
-        candidates = set(conflict_graph.neighbors(seed))
+        candidates = neighbors[seed]
         while candidates:
-            chosen = min(
-                candidates,
-                key=lambda node: (
-                    -len(candidates & set(conflict_graph.neighbors(node))),
-                    natural_sort_key(node),
-                ),
-            )
+            chosen = min(candidates, key=lambda v: (-len(candidates & neighbors[v]), v))
             clique.append(chosen)
             steps += 1
-            candidates &= set(conflict_graph.neighbors(chosen))
+            candidates = candidates & neighbors[chosen]
         if len(clique) > len(best):
-            best = tuple(clique)
-    return best, steps
+            best = clique
+    return tuple(graph.ids.id_of(v) for v in best), steps
 
 
-def clique_lower_bound(conflict_graph: nx.Graph) -> int:
+def clique_lower_bound(conflict_graph: nx.Graph | IndexedGraph) -> int:
     """Return the size of a greedily found clique of the conflict graph."""
     return len(greedy_clique(conflict_graph)[0])
 
 
 def frame_length_lower_bound(
-    conflict_graph: nx.Graph,
+    conflict_graph: nx.Graph | IndexedGraph,
     communication_graph: nx.Graph | None = None,
 ) -> int:
     """Return the strongest available proven lower bound on the frame length."""

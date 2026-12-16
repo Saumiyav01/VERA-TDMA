@@ -59,7 +59,6 @@ class ClassEliminationTests(unittest.TestCase):
     def assert_safe_result(self, graph, initial, result):
         self.assertLessEqual(result.slots_after, result.slots_before)
         self.assertLessEqual(result.slots_after, len(set(initial.values())))
-        self.assertTrue(result.final_verification.valid)
         self.assertTrue(verify_schedule(
             [
                 Node(node, attributes["x_m"], attributes["y_m"])
@@ -136,18 +135,14 @@ class ClassEliminationTests(unittest.TestCase):
         self.assertEqual(initial, original)
 
     def test_rejects_invalid_initial_coloring(self):
-        with self.assertRaisesRegex(ValueError, "independent schedule verification"):
+        with self.assertRaisesRegex(ValueError, "invalid for the conflict graph"):
             eliminate_classes(self.impossible, {"A": 0, "B": 0, "C": 2})
 
-    def test_each_accepted_iteration_has_fewer_slots_and_passes_verifier(self):
+    def test_each_accepted_iteration_has_fewer_slots(self):
         initial = {"A": 0, "B": 1, "C": 2, "I1": 3, "I2": 4}
         result = eliminate_classes(self.multiple_eliminable, initial)
-        self.assertEqual(len(result.accepted_verifications), 2)
-        self.assertTrue(all(item.valid for item in result.accepted_verifications))
-        self.assertEqual(
-            [len(set(initial.values())) - index for index in range(1, 3)],
-            [4, 3],
-        )
+        self.assertEqual(result.slot_counts_after_reductions, (4, 3))
+        self.assert_safe_result(self.multiple_eliminable, initial, result)
 
 
 if __name__ == "__main__":

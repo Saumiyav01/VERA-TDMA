@@ -21,6 +21,10 @@ def natural_sort_key(identifier: str) -> tuple[tuple[int, str | int, int], ...]:
             key.append((1, int(part), len(part)))
         else:
             key.append((0, part, 0))
+    # Different digits can have the same value ("3" and "\u0663"); comparing the
+    # text last makes the order total, so it never depends on input order. The
+    # marker sorts before any further part, which keeps "a" before "a1".
+    key.append((-1, identifier, 0))
     return tuple(key)
 
 

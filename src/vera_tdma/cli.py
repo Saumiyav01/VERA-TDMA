@@ -24,6 +24,7 @@ from .core.gate import (
     gate_candidate,
     withhold_for_matrix,
 )
+from .core.indexed_graph import as_indexed
 from .core.manifest import build_manifest, canonical_sha256
 from .core.node import Node
 from .golden import run_golden_tests
@@ -109,9 +110,10 @@ def build_result(
 
     communication = build_communication_graph(ordered_nodes, range_m, inclusive)
     conflict = build_conflict_graph(communication)
-    initial_coloring, initial_slots = dsatur_color(conflict)
+    indexed_conflict = as_indexed(conflict)
+    initial_coloring, initial_slots = dsatur_color(indexed_conflict)
     initial_verification = _verify(ordered_nodes, initial_coloring, range_m, inclusive)
-    lower_bound = frame_length_lower_bound(conflict, communication)
+    lower_bound = frame_length_lower_bound(indexed_conflict, communication)
 
     class_result = None
     kempe_result = None
@@ -122,21 +124,20 @@ def build_result(
         candidate = dict(initial_coloring)
         budget = cfg.scheduling.optimization_time_budget_seconds
         deadline = None if budget is None else monotonic() + budget
-        options: dict[str, Any] = {
-            "communication_range_m": range_m,
-            "inclusive_range": inclusive,
-        }
-        if deadline is not None:
-            options["deadline"] = deadline
         candidate_verification: VerificationResult | None = None
         optimizer_error: str | None = None
         try:
             if cfg.scheduling.enable_class_elimination:
-                class_result = eliminate_classes(conflict, candidate, **options)
+                class_result = eliminate_classes(
+                    indexed_conflict, candidate, deadline=deadline
+                )
                 candidate = dict(class_result.coloring)
             if cfg.scheduling.enable_kempe_refinement:
                 kempe_result = kempe_refine(
-                    conflict, candidate, lower_bound=lower_bound, **options
+                    indexed_conflict,
+                    candidate,
+                    deadline=deadline,
+                    lower_bound=lower_bound,
                 )
                 candidate = dict(kempe_result.coloring)
             candidate_verification = _verify(ordered_nodes, candidate, range_m, inclusive)

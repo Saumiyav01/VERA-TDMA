@@ -10,6 +10,7 @@ from vera_tdma.optimization.class_elimination import eliminate_classes
 from vera_tdma.optimization.exact_solver import solve_exact
 from vera_tdma.optimization.kempe import kempe_refine
 from vera_tdma.scheduling.dsatur import dsatur_color
+from vera_tdma.verification import verify_schedule
 
 
 def graph_with(nodes, edges):
@@ -173,7 +174,7 @@ class ExactSolverTests(unittest.TestCase):
                     relative_gap,
                 )
                 self.assertGreaterEqual(absolute_gap, 0)
-                self.assertTrue(kempe_result.final_verification.valid)
+                self.assertTrue(verify_schedule(nodes, kempe_result.coloring).valid)
                 self.assertTrue(exact.is_optimal)
         self.assertEqual(comparisons["triangle"][2], 3)
         self.assertEqual(comparisons["three-node distance-two chain"][2], 3)

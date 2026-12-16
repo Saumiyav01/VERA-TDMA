@@ -1,15 +1,15 @@
 """Deterministic Kempe-chain refinement for TDMA colorings."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import combinations
 from time import monotonic
 
 import networkx as nx
 
-from ..coordinates import Node
-from ..ordering import natural_sort_key
-from ..verification import VerificationResult, verify_schedule
-from .class_elimination import eliminate_classes, range_policy
+from ..core.delta import BlockedNodes, swap_is_valid
+from ..core.indexed_graph import IndexedGraph, as_indexed
+from .class_elimination import eliminate_indexed
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,9 @@ class KempeRefinementResult:
     ``attempted_swaps`` is the sum of ``trivial_swaps`` (the component is a
     single node, so the swap just recolors it) and ``nontrivial_swaps`` (two or
     more nodes). A trivial swap can still enable a class elimination.
+
+    The coloring has not been independently verified; that happens once, at the
+    publication gate.
     """
 
     coloring: dict[str, int]
@@ -26,209 +29,120 @@ class KempeRefinementResult:
     slots_after: int
     attempted_swaps: int
     accepted_improvements: int
-    initial_verification: VerificationResult
-    final_verification: VerificationResult
-    accepted_verifications: tuple[VerificationResult, ...]
     budget_exhausted: bool = False
     trivial_swaps: int = 0
     nontrivial_swaps: int = 0
 
 
 def kempe_refine(
-    conflict_graph: nx.Graph,
+    conflict_graph: nx.Graph | IndexedGraph,
     coloring: Mapping[str, int],
     *,
-    communication_range_m: float | None = None,
-    inclusive_range: bool | None = None,
     deadline: float | None = None,
     lower_bound: int | None = None,
 ) -> KempeRefinementResult:
     """Use deterministic two-color component swaps to enable class reduction.
 
-    Color pairs are considered in ascending numeric order. For each pair,
-    induced connected components are considered by their smallest natural
-    node identifier. Swaps are attempted one component at a time, in that
-    order. A candidate is retained only if Phase 6 class elimination and the
-    independent Phase 5 verifier together produce a strict slot reduction.
+    Color pairs are considered in ascending numeric order and, for each pair,
+    connected components by their smallest natural node identifier. Each
+    component swap is attempted on its own and kept only if class elimination
+    can then remove a slot.
 
-    The range policy and ``deadline`` (absolute ``time.monotonic()`` timestamp)
-    behave as in :func:`eliminate_classes`; on expiry the best verified
-    coloring so far is returned with ``budget_exhausted=True``.
+    ``deadline`` (absolute ``time.monotonic()`` timestamp) behaves as in
+    :func:`eliminate_classes`; on expiry the best coloring so far is returned
+    with ``budget_exhausted=True``.
 
     ``lower_bound`` is a proven lower bound on the slot count, normally from
     :func:`~vera_tdma.bounds.frame_length_lower_bound`. Once the slot count
     reaches it no further reduction is possible, so the search stops. When it
     is omitted the search runs until no swap helps.
     """
-    _validate_graph(conflict_graph)
-    original = dict(coloring)
-    _validate_coloring(conflict_graph, original)
-    nodes = _nodes_from_conflict_graph(conflict_graph)
-    range_m, inclusive = range_policy(conflict_graph, communication_range_m, inclusive_range)
-    initial_verification = verify_schedule(nodes, original, range_m, inclusive)
-    if not initial_verification.valid:
-        raise ValueError("initial coloring failed independent schedule verification")
-
-    # Only explicitly supplied options are forwarded; otherwise the range policy
-    # is resolved from the graph metadata inside ``eliminate_classes``.
-    elimination_options = {
-        name: value
-        for name, value in (
-            ("communication_range_m", communication_range_m),
-            ("inclusive_range", inclusive_range),
-            ("deadline", deadline),
-        )
-        if value is not None
-    }
-    original_slot_count = len(set(original.values()))
-    current = dict(original)
-    trivial_swaps = 0
-    nontrivial_swaps = 0
-    accepted_improvements = 0
-    current_verification = initial_verification
-    accepted_verifications: list[VerificationResult] = []
+    graph = as_indexed(conflict_graph)
+    colors = graph.colors_from(coloring)
+    slots_before = len(set(colors))
+    trivial_swaps = nontrivial_swaps = accepted_improvements = 0
     budget_exhausted = False
 
-    while not budget_exhausted:
+    improved = True
+    while improved and not budget_exhausted:
         improved = False
-        current_slot_count = len(set(current.values()))
-        if lower_bound is not None and current_slot_count <= lower_bound:
+        slots = sorted(set(colors))
+        if lower_bound is not None and len(slots) <= lower_bound:
             break
-        slots = sorted(set(current.values()))
-        color_pairs = [
-            (first, second)
-            for index, first in enumerate(slots)
-            for second in slots[index + 1 :]
-        ]
-        for first_color, second_color in color_pairs:
-            components = _kempe_components(
-                conflict_graph, current, first_color, second_color
-            )
-            for component in components:
-                if deadline is not None and monotonic() >= deadline:
-                    budget_exhausted = True
-                    break
-                if len(component) == 1:
-                    trivial_swaps += 1
-                else:
-                    nontrivial_swaps += 1
-                swapped = dict(current)
-                for node in component:
-                    swapped[node] = (
-                        second_color if current[node] == first_color else first_color
-                    )
-
-                if len(set(swapped.values())) != len(slots):
-                    continue
-                if not _is_valid_coloring(conflict_graph, swapped):
-                    continue
-
-                elimination = eliminate_classes(
-                    conflict_graph, swapped, **elimination_options
-                )
-                if deadline is not None and elimination.budget_exhausted:
-                    # Its best coloring may still be an improvement; keep it below.
-                    budget_exhausted = True
-                candidate = elimination.coloring
-                candidate_slot_count = len(set(candidate.values()))
-                if candidate_slot_count >= current_slot_count:
-                    continue
-
-                verification = verify_schedule(nodes, candidate, range_m, inclusive)
-                if not verification.valid:
-                    continue
-
-                current = dict(candidate)
-                current_slot_count = candidate_slot_count
-                current_verification = verification
-                accepted_verifications.append(verification)
+        blocked = BlockedNodes(graph, colors)
+        for first, second, component in _swaps(blocked.neighbors_by_color, colors, slots):
+            if deadline is not None and monotonic() >= deadline:
+                budget_exhausted = True
+                break
+            if len(component) == 1:
+                trivial_swaps += 1
+            else:
+                nontrivial_swaps += 1
+            if not blocked.swap_may_help(component, first, second):
+                continue
+            if not swap_is_valid(graph, colors, component, first, second):
+                continue
+            swapped = list(colors)
+            for v in component:
+                swapped[v] = second if colors[v] == first else first
+            if len(set(swapped)) != len(slots):
+                continue
+            elimination = eliminate_indexed(graph, swapped, deadline)
+            budget_exhausted = elimination.budget_exhausted
+            if elimination.slot_counts:
+                colors = elimination.colors
                 accepted_improvements += 1
                 improved = True
-                break
             if improved or budget_exhausted:
                 break
-        if not improved:
-            break
-
-    if len(set(current.values())) > original_slot_count:
-        raise RuntimeError("Kempe refinement increased the number of slots")
-    if not current_verification.valid:
-        raise RuntimeError("Kempe refinement produced an invalid schedule")
 
     return KempeRefinementResult(
-        coloring=current,
-        slots_before=original_slot_count,
-        slots_after=len(set(current.values())),
+        coloring=graph.coloring_from(colors),
+        slots_before=slots_before,
+        slots_after=len(set(colors)),
         attempted_swaps=trivial_swaps + nontrivial_swaps,
         accepted_improvements=accepted_improvements,
-        initial_verification=initial_verification,
-        final_verification=current_verification,
-        accepted_verifications=tuple(accepted_verifications),
         budget_exhausted=budget_exhausted,
         trivial_swaps=trivial_swaps,
         nontrivial_swaps=nontrivial_swaps,
     )
 
 
-def _validate_graph(conflict_graph: nx.Graph) -> None:
-    if not isinstance(conflict_graph, nx.Graph):
-        raise TypeError("conflict_graph must be a NetworkX graph")
-    if conflict_graph.is_directed() or conflict_graph.is_multigraph():
-        raise ValueError("conflict_graph must be an undirected simple graph")
-    if any(not isinstance(node, str) for node in conflict_graph.nodes):
-        raise ValueError("conflict graph node identifiers must be strings")
-
-
-def _validate_coloring(conflict_graph: nx.Graph, coloring: Mapping[str, int]) -> None:
-    if set(coloring) != set(conflict_graph.nodes):
-        raise ValueError("coloring must contain exactly one entry for every graph node")
-    if any(type(color) is not int or color < 0 for color in coloring.values()):
-        raise ValueError("colors must be non-negative integers")
-    if not _is_valid_coloring(conflict_graph, coloring):
-        raise ValueError("initial coloring is invalid for the conflict graph")
-
-
-def _is_valid_coloring(conflict_graph: nx.Graph, coloring: Mapping[str, int]) -> bool:
-    return all(
-        coloring[first] != coloring[second]
-        for first, second in conflict_graph.edges
-    )
-
-
-def _nodes_from_conflict_graph(conflict_graph: nx.Graph) -> list[Node]:
-    nodes: list[Node] = []
-    for node_id in sorted(conflict_graph.nodes, key=natural_sort_key):
-        attributes = conflict_graph.nodes[node_id]
-        if "x_m" not in attributes or "y_m" not in attributes:
-            raise ValueError(
-                f"node {node_id!r} must have x_m and y_m coordinate attributes"
-            )
-        nodes.append(
-            Node(
-                node_id,
-                attributes["x_m"],
-                attributes["y_m"],
-                attributes.get("x_exact"),
-                attributes.get("y_exact"),
-            )
-        )
-    return nodes
+def _swaps(
+    neighbors_by_color: Sequence[Mapping[int, Sequence[int]]],
+    colors: Sequence[int],
+    slots: Sequence[int],
+) -> Iterator[tuple[int, int, set[int]]]:
+    """Yield ``(first color, second color, component)`` in search order."""
+    classes: dict[int, list[int]] = {slot: [] for slot in slots}
+    for v, color in enumerate(colors):
+        classes[color].append(v)
+    for first, second in combinations(slots, 2):
+        nodes = sorted(classes[first] + classes[second])
+        for component in _kempe_components(neighbors_by_color, colors, nodes, first, second):
+            yield first, second, component
 
 
 def _kempe_components(
-    conflict_graph: nx.Graph,
-    coloring: Mapping[str, int],
-    first_color: int,
-    second_color: int,
-) -> list[tuple[str, ...]]:
-    selected_nodes = {
-        node
-        for node, color in coloring.items()
-        if color == first_color or color == second_color
-    }
-    induced = conflict_graph.subgraph(selected_nodes)
-    components = [
-        tuple(sorted(component, key=natural_sort_key))
-        for component in nx.connected_components(induced)
-    ]
-    return sorted(components, key=lambda component: natural_sort_key(component[0]))
+    neighbors_by_color: Sequence[Mapping[int, Sequence[int]]],
+    colors: Sequence[int],
+    nodes: Sequence[int],
+    first: int,
+    second: int,
+) -> Iterator[set[int]]:
+    """Yield the two-color components of ``nodes`` (ascending) by smallest node."""
+    seen: set[int] = set()
+    for start in nodes:
+        if start in seen:
+            continue
+        component = {start}
+        stack = [start]
+        while stack:
+            v = stack.pop()
+            other = second if colors[v] == first else first
+            for neighbor in neighbors_by_color[v].get(other, ()):
+                if neighbor not in component:
+                    component.add(neighbor)
+                    stack.append(neighbor)
+        seen |= component
+        yield component

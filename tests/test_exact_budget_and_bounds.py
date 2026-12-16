@@ -3,6 +3,7 @@ import math
 import random
 import time
 import unittest
+from unittest.mock import patch
 
 import networkx as nx
 
@@ -14,14 +15,11 @@ from vera_tdma.bounds import (
 from vera_tdma.communication_graph import build_communication_graph
 from vera_tdma.conflict_graph import build_conflict_graph
 from vera_tdma.coordinates import Node
-from vera_tdma.optimization.class_elimination import (
-    _DeadlineExpired,
-    _reassign_class,
-    eliminate_classes,
-)
+from vera_tdma.optimization.class_elimination import eliminate_classes
 from vera_tdma.optimization.exact_solver import solve_exact
 from vera_tdma.optimization.kempe import kempe_refine
 from vera_tdma.scheduling.dsatur import dsatur_color
+from vera_tdma.verification import verify_schedule
 
 
 def random_conflict_graph(seed, count, size):
@@ -148,7 +146,6 @@ class OptimizerBudgetTests(unittest.TestCase):
         self.assertEqual(eliminated.coloring, self.coloring)
         refined = kempe_refine(self.conflict, self.coloring, deadline=expired)
         self.assertTrue(refined.budget_exhausted)
-        self.assertTrue(refined.final_verification.valid)
         self.assertEqual(refined.coloring, self.coloring)
 
     def test_kempe_stops_once_an_accepted_swap_reaches_the_lower_bound(self):
@@ -162,26 +159,12 @@ class OptimizerBudgetTests(unittest.TestCase):
         self.assertEqual(stopped.coloring, full.coloring)
         self.assertLess(stopped.attempted_swaps, full.attempted_swaps)
 
-    def test_backtracking_checks_the_deadline_every_256_calls(self):
-        # Moving 300 unconstrained nodes takes 301 recursive calls.
-        graph = nx.Graph()
-        members = [f"M{i}" for i in range(300)]
-        graph.add_nodes_from([*members, "Other"])
-        coloring = {**dict.fromkeys(members, 0), "Other": 1}
-        expired = time.monotonic() - 1.0
-        with self.assertRaises(_DeadlineExpired):
-            _reassign_class(graph, coloring, members, 0, [1], expired)
-        # Fewer than 256 calls never reach a check; no deadline never stops.
-        few = members[:100]
-        self.assertIsNotNone(_reassign_class(graph, coloring, few, 0, [1], expired))
-        self.assertIsNotNone(_reassign_class(graph, coloring, members, 0, [1]))
-
 
 class ThousandNodeBudgetTests(unittest.TestCase):
     """A 5 s budget must be honored within 5.5 s at N = 1000.
 
     This is ``dense_random`` seed 1 of the benchmark families. One of its color
-    classes sends ``_reassign_class`` into very deep backtracking.
+    classes used to send class elimination into endless backtracking.
     """
 
     @classmethod
@@ -192,6 +175,7 @@ class ThousandNodeBudgetTests(unittest.TestCase):
             Node(f"N{i:03d}", rng.uniform(0, side), rng.uniform(0, side))
             for i in range(1000)
         ]
+        cls.nodes = nodes
         cls.conflict = build_conflict_graph(build_communication_graph(nodes))
         cls.coloring, _ = dsatur_color(cls.conflict)
 
@@ -199,9 +183,8 @@ class ThousandNodeBudgetTests(unittest.TestCase):
         started = time.monotonic()
         result = optimizer(self.conflict, self.coloring, deadline=started + 5.0)
         elapsed = time.monotonic() - started
-        self.assertTrue(result.budget_exhausted)
         self.assertLess(elapsed, 5.5)
-        self.assertTrue(result.final_verification.valid)
+        self.assertTrue(verify_schedule(self.nodes, result.coloring).valid)
         self.assertLessEqual(result.slots_after, result.slots_before)
 
     def test_class_elimination_honors_the_budget(self):
@@ -209,6 +192,15 @@ class ThousandNodeBudgetTests(unittest.TestCase):
 
     def test_kempe_refinement_honors_the_budget(self):
         self.assert_stops_within_budget(kempe_refine)
+
+    def test_a_budget_that_runs_out_midway_keeps_a_valid_schedule(self):
+        # A fake clock that ticks once per check makes this independent of speed.
+        clock = itertools.count()
+        with patch("vera_tdma.optimization.kempe.monotonic", side_effect=clock):
+            result = kempe_refine(self.conflict, self.coloring, deadline=50)
+        self.assertTrue(result.budget_exhausted)
+        self.assertEqual(result.attempted_swaps, 50)
+        self.assertTrue(verify_schedule(self.nodes, result.coloring).valid)
 
 
 if __name__ == "__main__":
