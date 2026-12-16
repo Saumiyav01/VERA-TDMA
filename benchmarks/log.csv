@@ -1,0 +1,4 @@
+commit,timestamp_utc,family,N,seed,coord_s,comm_s,conflict_s,dsatur_s,class_elim_s,kempe_s,verify_s,total_s,K,lower_bound
+716ed28,2026-12-16T06:20:50Z,dense_random,100,0,0.0570,0.0073,0.0401,0.0337,0.0026,1.9989,0.0579,2.2789,19,18
+716ed28,2026-12-16T06:21:04Z,dense_random,250,0,0.0243,0.0319,0.2064,0.2279,0.0078,12.7560,0.1634,13.5930,23,23
+716ed28,2026-12-16T06:22:23Z,dense_random,500,0,0.0267,0.0734,0.4895,0.5736,0.0103,77.3275,0.3063,78.8993,25,24
