@@ -1,0 +1,60 @@
+# Static puncturing patterns allowed for 802.11be (EHT) non-OFDMA transmission.
+#
+# Each list names the punctured 20 MHz positions of a block, counted from 0 at the
+# lowest frequency. A pattern is usable only if it leaves the primary in place.
+# Blocks of 20 and 40 MHz cannot be punctured.
+#
+# Taken from the Linux kernel's implementation of IEEE Std 802.11be
+# (net/wireless/chan.c, puncturing_values_80mhz, _160mhz and _320mhz).
+
+80:
+  # 20 MHz
+  - [0]
+  - [1]
+  - [2]
+  - [3]
+
+160:
+  # 20 MHz
+  - [0]
+  - [1]
+  - [2]
+  - [3]
+  - [4]
+  - [5]
+  - [6]
+  - [7]
+  # 40 MHz
+  - [0, 1]
+  - [2, 3]
+  - [4, 5]
+  - [6, 7]
+
+320:
+  # 40 MHz
+  - [0, 1]
+  - [2, 3]
+  - [4, 5]
+  - [6, 7]
+  - [8, 9]
+  - [10, 11]
+  - [12, 13]
+  - [14, 15]
+  # 80 MHz
+  - [0, 1, 2, 3]
+  - [4, 5, 6, 7]
+  - [8, 9, 10, 11]
+  - [12, 13, 14, 15]
+  # 120 MHz: the lowest or highest 80 MHz plus one other 40 MHz
+  - [0, 1, 2, 3, 4, 5]
+  - [0, 1, 2, 3, 6, 7]
+  - [0, 1, 2, 3, 8, 9]
+  - [0, 1, 2, 3, 10, 11]
+  - [0, 1, 2, 3, 12, 13]
+  - [0, 1, 2, 3, 14, 15]
+  - [0, 1, 12, 13, 14, 15]
+  - [2, 3, 12, 13, 14, 15]
+  - [4, 5, 12, 13, 14, 15]
+  - [6, 7, 12, 13, 14, 15]
+  - [8, 9, 12, 13, 14, 15]
+  - [10, 11, 12, 13, 14, 15]

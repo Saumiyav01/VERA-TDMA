@@ -1,0 +1,22 @@
+# SYNTHETIC chassis isolation limits for development and tests. These numbers are
+# not measurements: a real product needs its own isolation_<sku>.yaml.
+#
+# Each rule limits two radios in the same chassis, by band pair. The gap is
+# measured in MHz between the nearest edges of their two channel blocks.
+#   min_gap_mhz   at or above this gap there is no restriction
+#   reduced       optional: from reduced.min_gap_mhz up to min_gap_mhz the pair is
+#                 allowed if power is cut by max_eirp_backoff_qdb (quarter-dB, so
+#                 24 is 6 dB)
+# Anything closer is forbidden. A band pair that is not listed is an error when it
+# occurs in a chassis, never silently unrestricted.
+
+rules:
+  - bands: [2g4, 5g]
+    min_gap_mhz: 0
+  - bands: [2g4, 6g]
+    min_gap_mhz: 0
+  - bands: [5g, 6g]
+    min_gap_mhz: 300
+    reduced:
+      min_gap_mhz: 160
+      max_eirp_backoff_qdb: 24

@@ -24,6 +24,9 @@ vera-tdma = "vera_tdma.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"vera_tdma.rrm" = ["data/*.yaml"]
+
 [tool.mypy]
 strict = true
 
