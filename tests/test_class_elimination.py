@@ -19,14 +19,6 @@ def graph_with_coordinates(nodes, edges):
 
 class ClassEliminationTests(unittest.TestCase):
     def setUp(self):
-        far_coordinates = {
-            "A": (0, 0),
-            "B": (1000, 0),
-            "C": (2000, 0),
-            "D": (3000, 0),
-            "E": (4000, 0),
-            "F": (5000, 0),
-        }
         triangle_nodes = {
             "A": (0, 0),
             "B": (100, 0),

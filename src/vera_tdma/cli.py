@@ -1,13 +1,13 @@
 """Production command-line orchestration and reporting."""
 
-from collections.abc import Sequence
 import dataclasses
 import hashlib
 import json
-from pathlib import Path
 import sys
-from time import perf_counter
 import warnings
+from collections.abc import Sequence
+from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from .bounds import frame_length_lower_bound
@@ -33,7 +33,6 @@ from .verification import (
     verify_matrix_consistency,
     verify_schedule,
 )
-
 
 DEFAULT_EXACT_MAX_NODES = 16
 

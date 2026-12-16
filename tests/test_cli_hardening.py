@@ -8,7 +8,11 @@ from unittest.mock import patch
 
 from vera_tdma.cli import build_result, load_cli_coordinates, main
 from vera_tdma.config import AppConfig, ConfigError
-from vera_tdma.coordinates import CoordinateLoadError, ImplausibleCoordinateWarning, Node
+from vera_tdma.coordinates import (
+    CoordinateLoadError,
+    ImplausibleCoordinateWarning,
+    Node,
+)
 from vera_tdma.optimization.exact_solver import solve_exact as real_solve_exact
 
 
@@ -118,7 +122,9 @@ class CliHardeningTests(unittest.TestCase):
     def test_exact_runtime_is_formatted_compactly(self):
         path = self.write("n.json", {"A": [0, 0], "B": [300, 0]})
         _, report, _ = self.run_cli("--input", path)
-        runtime_line = [l for l in report.splitlines() if l.strip().startswith("Runtime:")][0]
+        runtime_line = next(
+            line for line in report.splitlines() if line.strip().startswith("Runtime:")
+        )
         self.assertRegex(runtime_line, r"Runtime: \d+\.\d{4} s$")
 
     def test_bounded_exact_status_never_claims_an_optimum(self):

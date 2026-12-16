@@ -9,7 +9,6 @@ from vera_tdma import verification
 from vera_tdma.coordinates import Node
 from vera_tdma.verification import verify_matrix_consistency, verify_schedule
 
-
 CHAIN = [Node("A", 0, 0), Node("B", 400, 0), Node("C", 800, 0), Node("D", 1200, 0)]
 GOOD = {"A": 0, "B": 1, "C": 2, "D": 0}
 
@@ -34,7 +33,7 @@ class VerifierMutationTests(unittest.TestCase):
     def test_two_hop_neighbor_sharing_a_slot_names_shared_receiver(self):
         result = verify_schedule(CHAIN, {**GOOD, "C": GOOD["A"]})
         self.assertFalse(result.valid)
-        violation = [v for v in result.violations if v.node_2 == "C"][0]
+        violation = next(v for v in result.violations if v.node_2 == "C")
         self.assertEqual(violation.conflict_type, "two_hop")
         self.assertEqual(violation.path, ("A", "B", "C"))
 

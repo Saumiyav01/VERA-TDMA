@@ -14,21 +14,21 @@ ignores hidden terminals) is rejected by the independent verifier.
 import argparse
 import csv
 import math
-from pathlib import Path
 import random
 import statistics
 import sys
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import networkx as nx  # noqa: E402
+import networkx as nx
 
-from vera_tdma.cli import build_result  # noqa: E402
-from vera_tdma.communication_graph import build_communication_graph  # noqa: E402
-from vera_tdma.conflict_graph import build_conflict_graph  # noqa: E402
-from vera_tdma.coordinates import Node  # noqa: E402
-from vera_tdma.ordering import natural_sort_key  # noqa: E402
-from vera_tdma.verification import verify_schedule  # noqa: E402
+from vera_tdma.cli import build_result
+from vera_tdma.communication_graph import build_communication_graph
+from vera_tdma.conflict_graph import build_conflict_graph
+from vera_tdma.coordinates import Node
+from vera_tdma.ordering import natural_sort_key
+from vera_tdma.verification import verify_schedule
 
 
 def _nodes(points):
@@ -133,8 +133,10 @@ def run(sizes, seeds, exact_limit):
 
 def summarize(rows):
     lines = [
-        f"{'family':<14}{'n':>4}{'runs':>5}{'FF':>7}{'DSATUR':>8}{'opt':>7}{'LB':>7}"
-        f"{'exact':>7}{'max gap':>9}{'1-hop invalid':>15}"
+        (
+            f"{'family':<14}{'n':>4}{'runs':>5}{'FF':>7}{'DSATUR':>8}{'opt':>7}{'LB':>7}"
+            f"{'exact':>7}{'max gap':>9}{'1-hop invalid':>15}"
+        )
     ]
     for family in FAMILIES:
         for n in sorted({r["n"] for r in rows if r["family"] == family}):
@@ -142,7 +144,10 @@ def summarize(rows):
             exact_values = [r["exact"] for r in group if r["exact"] is not None]
             gaps = [r["gap_vs_exact"] for r in group if r["gap_vs_exact"] is not None]
             invalid = sum(1 for r in group if not r["one_hop_only_valid"])
-            mean = lambda key: statistics.mean(r[key] for r in group)  # noqa: E731
+
+            def mean(key, group=group):
+                return statistics.mean(r[key] for r in group)
+
             lines.append(
                 f"{family:<14}{n:>4}{len(group):>5}{mean('first_fit'):>7.1f}{mean('dsatur'):>8.1f}"
                 f"{mean('optimized'):>7.1f}{mean('lower_bound'):>7.1f}"

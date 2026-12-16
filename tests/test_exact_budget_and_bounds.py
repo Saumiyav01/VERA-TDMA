@@ -6,8 +6,8 @@ import unittest
 import networkx as nx
 
 from vera_tdma.bounds import (
-    closed_neighborhood_lower_bound,
     clique_lower_bound,
+    closed_neighborhood_lower_bound,
     frame_length_lower_bound,
 )
 from vera_tdma.communication_graph import build_communication_graph

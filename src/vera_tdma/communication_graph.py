@@ -62,7 +62,10 @@ def build_communication_graph(
     if isinstance(communication_range_m, bool) or not isinstance(
         communication_range_m, (int, float)
     ):
-        raise ValueError("communication_range_m must be a finite non-negative number")
+        # Every invalid range raises ValueError; callers and tests rely on it.
+        raise ValueError(  # noqa: TRY004
+            "communication_range_m must be a finite non-negative number"
+        )
     if not math.isfinite(communication_range_m) or communication_range_m < 0:
         raise ValueError("communication_range_m must be a finite non-negative number")
 

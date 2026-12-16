@@ -1,10 +1,10 @@
 """Independent verification of TDMA colorings from node coordinates."""
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
-import math
 from typing import Any
 
 import networkx as nx

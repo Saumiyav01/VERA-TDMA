@@ -97,7 +97,13 @@ def solve_exact(
     for color_limit in range(lower_bound, upper_bound):
         assigned: dict[str, int] = {}
 
-        def search(index: int, used_colors: int) -> dict[str, int] | None:
+        # The loop variables are bound as defaults so each pass keeps its own.
+        def search(
+            index: int,
+            used_colors: int,
+            assigned: dict[str, int] = assigned,
+            color_limit: int = color_limit,
+        ) -> dict[str, int] | None:
             nonlocal explored
             explored += 1
             if (

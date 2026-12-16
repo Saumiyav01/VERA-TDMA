@@ -76,9 +76,11 @@ class ConfigTests(unittest.TestCase):
             ({"validation": {"independent_verification": False}}, "cannot be disabled"),
         ]
         for mapping, error_text in invalid:
-            with self.subTest(mapping=mapping):
-                with self.assertRaisesRegex(ConfigError, error_text):
-                    AppConfig.from_mapping(mapping)
+            with (
+                self.subTest(mapping=mapping),
+                self.assertRaisesRegex(ConfigError, error_text),
+            ):
+                AppConfig.from_mapping(mapping)
 
     def test_rejects_unknown_fields_and_non_mapping_sections(self):
         with self.assertRaisesRegex(ConfigError, "unknown field"):

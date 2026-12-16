@@ -1,9 +1,10 @@
 """Typed application configuration and startup validation."""
 
-from dataclasses import dataclass, field, fields
 import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import yaml
 

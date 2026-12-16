@@ -9,6 +9,6 @@ __all__ = [
     "ExactSolverResult",
     "KempeRefinementResult",
     "eliminate_classes",
-    "solve_exact",
     "kempe_refine",
+    "solve_exact",
 ]

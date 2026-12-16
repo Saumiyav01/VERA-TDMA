@@ -66,9 +66,11 @@ class CommunicationGraphTests(unittest.TestCase):
 
     def test_rejects_invalid_communication_range(self):
         for value in (-1, float("inf"), float("nan"), True):
-            with self.subTest(value=value):
-                with self.assertRaisesRegex(ValueError, "finite non-negative"):
-                    build_communication_graph([], communication_range_m=value)
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "finite non-negative"),
+            ):
+                build_communication_graph([], communication_range_m=value)
 
 
 if __name__ == "__main__":

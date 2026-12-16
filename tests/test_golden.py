@@ -36,7 +36,7 @@ class GoldenTests(unittest.TestCase):
                 self.assertEqual(slots[name], count)
 
     def test_grid_is_computed_not_hard_coded(self):
-        grid_case = [c for c in golden_cases() if c.name.startswith("4x4 grid")][0]
+        grid_case = next(c for c in golden_cases() if c.name.startswith("4x4 grid"))
         self.assertIsNone(grid_case.expected_slots)
 
     def test_duplicate_coordinates_warn_and_are_scheduled_in_different_slots(self):

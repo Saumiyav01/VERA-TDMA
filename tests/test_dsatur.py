@@ -139,9 +139,8 @@ class DsaturTests(unittest.TestCase):
             ({"A": 0, "B": 2}, "contiguous"),
         ]
         for colors, error in invalid_colorings:
-            with self.subTest(colors=colors):
-                with self.assertRaisesRegex(ValueError, error):
-                    validate_coloring(graph, colors)
+            with self.subTest(colors=colors), self.assertRaisesRegex(ValueError, error):
+                validate_coloring(graph, colors)
 
     def test_does_not_modify_conflict_graph(self):
         graph = self.topologies["star"]

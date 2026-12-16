@@ -13,19 +13,19 @@ from .ordering import natural_sort_key, natural_sorted
 from .verification import ScheduleViolation, VerificationResult, verify_schedule
 
 __all__ = [
-    "AppConfig",
     "COMMUNICATION_RANGE_M",
+    "AppConfig",
     "CoLocatedNodesWarning",
     "ConfigError",
     "CoordinateLoadError",
     "Node",
-    "load_config",
-    "load_coordinates",
-    "build_communication_graph",
-    "build_conflict_graph",
-    "natural_sort_key",
-    "natural_sorted",
     "ScheduleViolation",
     "VerificationResult",
+    "build_communication_graph",
+    "build_conflict_graph",
+    "load_config",
+    "load_coordinates",
+    "natural_sort_key",
+    "natural_sorted",
     "verify_schedule",
 ]
