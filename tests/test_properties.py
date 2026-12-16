@@ -14,10 +14,10 @@ from vera_tdma.bounds import closed_neighborhood_lower_bound, frame_length_lower
 from vera_tdma.communication_graph import build_communication_graph
 from vera_tdma.conflict_graph import build_conflict_graph
 from vera_tdma.coordinates import Node
+from vera_tdma.core import spatial
 from vera_tdma.optimization.class_elimination import eliminate_classes
 from vera_tdma.optimization.kempe import kempe_refine
 from vera_tdma.scheduling.dsatur import dsatur_color
-from vera_tdma.tdma import geometry
 from vera_tdma.verification import verify_schedule
 
 RANGE = 500
@@ -147,7 +147,7 @@ def test_optimizers_preserve_validity(graph, data):
 
 @pytest.mark.parametrize("use_tree", [True, False])
 def test_candidate_filter_never_misses_a_pair_in_range(use_tree):
-    if use_tree and geometry.cKDTree is None:
+    if use_tree and spatial.cKDTree is None:
         pytest.skip("needs the fast extra")
 
     # The second point sits at an exact or almost exact range from the first.
@@ -172,7 +172,7 @@ def test_candidate_filter_never_misses_a_pair_in_range(use_tree):
         for x, y, ((dx, dy), nudge_x, nudge_y) in points:
             nodes.append(make_node(len(nodes), x + far, y - far))
             nodes.append(make_node(len(nodes), x + far + dx + nudge_x, y - far + dy + nudge_y))
-        candidates = list(geometry.candidate_pairs(nodes, range_m))
+        candidates = list(spatial.candidate_pairs(nodes, range_m))
         assert candidates == sorted(set(candidates))
         assert all(i < j for i, j in candidates)
         needed = {
@@ -185,7 +185,7 @@ def test_candidate_filter_never_misses_a_pair_in_range(use_tree):
     if use_tree:
         check()
     else:
-        with patch.object(geometry, "cKDTree", None):
+        with patch.object(spatial, "cKDTree", None):
             check()
 
 
@@ -195,7 +195,7 @@ def test_links_are_the_same_with_and_without_the_tree(nodes, inclusive):
     expected = {
         (a.node_id, b.node_id) for a, b in combinations(nodes, 2) if in_range(a, b, inclusive)
     }
-    for tree in (geometry.cKDTree, None):
-        with patch.object(geometry, "cKDTree", tree):
+    for tree in (spatial.cKDTree, None):
+        with patch.object(spatial, "cKDTree", tree):
             graph = build_communication_graph(nodes, RANGE, inclusive)
         assert {tuple(sorted(edge, key=lambda i: int(i[1:]))) for edge in graph.edges} == expected

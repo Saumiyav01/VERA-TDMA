@@ -355,7 +355,7 @@ PINNED = {
     "multi_floor_office": "09fe66f385aef32f00d3810329ce0f35755961a4769b190f7047440d92baecf5",
     "auditorium": "67bd9e7043ae9f48b75f0d34ea856d21efb8473643dfa682a57238982a7aa74c",
     "warehouse": "8b130ac3f2a04d973c423f4ec5b9ea64c041e190abeb05b558c756bbbb21414e",
-    "mixed_eirp_duty": "f4d7ee0612cf6d5af35d48a061dbde1bf904d830c670793f069c0e6cbdc2a94b",
+    "mixed_eirp_duty": "ce528da8ca884a7846ba7576b43a099262d95f6c6d778a5df86e5fcf7041669c",
 }
 EIRP = {
     "multi_floor_office": (68, 92),

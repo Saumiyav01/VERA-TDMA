@@ -38,6 +38,27 @@ class ChannelTable:
     region: str
     subchannels: Mapping[Band, Mapping[int, Subchannel]]
     options: Mapping[Band, tuple[ChannelOption, ...]]
+    # The same options for fast lookup, and the distinct blocks they use.
+    option_sets: Mapping[Band, frozenset[ChannelOption]]
+    blocks: Mapping[Band, frozenset[frozenset[int]]]
+    eirp_limits_qdbm: Mapping[str, Any]
+
+    def max_eirp_qdbm(self, option: ChannelOption) -> int:
+        """Regulatory EIRP limit; a block across sub-bands takes the lowest.
+
+        An AFC grant can lower the standard-power limit further.
+        """
+        if option.power_mode == "SP":
+            standard_power: int = self.eirp_limits_qdbm["standard_power"]
+            return standard_power
+        if option.power_mode == "LPI":
+            transmitted = len(option.subchannels - option.punctured) * SUBCHANNEL_MHZ
+            low_power: int = self.eirp_limits_qdbm["low_power_indoor"][transmitted]
+            return low_power
+        by_segment: Mapping[str, int] = self.eirp_limits_qdbm["segments"]
+        return min(
+            by_segment[self.subchannels[option.band][s].segment] for s in option.subchannels
+        )
 
     def edges_mhz(self, option: ChannelOption) -> tuple[int, int]:
         """Lowest and highest frequency of the option's whole block."""
@@ -67,9 +88,12 @@ class IsolationTable:
     sku: str
     rules: Mapping[tuple[Band, Band], IsolationRule]
 
+    def rule(self, first: Band, second: Band) -> IsolationRule | None:
+        return self.rules.get((first, second) if first <= second else (second, first))
+
     def required_backoff_qdb(self, first: Band, second: Band, gap_mhz: int) -> int | None:
         """Power cut the pair needs: 0 for none, ``None`` if it is forbidden."""
-        rule = self.rules.get((first, second) if first <= second else (second, first))
+        rule = self.rule(first, second)
         if rule is None:
             raise ValueError(f"isolation table {self.sku!r} has no rule for {first} with {second}")
         if gap_mhz >= rule.min_gap_mhz:
@@ -88,9 +112,9 @@ def allowed_options(radio: Radio, site: SitePlan, now: datetime) -> tuple[Channe
       added where one unexpired AFC grant covers the whole block and allows the
       radio's EIRP.
 
-    Not checked here: the EIRP and power density limits of 2.4 GHz, 5 GHz and
-    low-power indoor operation, and chassis isolation, which depends on the
-    other radios.
+    Not checked here: the regulatory EIRP limits (``ChannelTable.max_eirp_qdbm``)
+    and chassis isolation, which depends on the other radios. The verifier
+    checks both.
     """
     now = utc(now, "now")
     table = load_channel_table(site.region)
@@ -144,6 +168,11 @@ def load_channel_table(region: str) -> ChannelTable:
             {band: MappingProxyType(channels) for band, channels in subchannels.items()}
         ),
         options=MappingProxyType(options),
+        option_sets=MappingProxyType({band: frozenset(found) for band, found in options.items()}),
+        blocks=MappingProxyType(
+            {band: frozenset(o.subchannels for o in found) for band, found in options.items()}
+        ),
+        eirp_limits_qdbm=MappingProxyType(data["eirp_limits_qdbm"]),
     )
 
 

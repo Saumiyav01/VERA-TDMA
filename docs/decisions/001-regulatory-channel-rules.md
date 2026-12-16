@@ -32,8 +32,20 @@ whatever a grant says.
 
 **Cost:** two adjacent grants do not open the wider block that spans them.
 
-## Not covered yet
+## EIRP limits
 
-`allowed_options` does not check EIRP or power density limits for 2.4 GHz, 5 GHz
-or 6 GHz low-power indoor (LPI) operation. `verify/rrm_verifier.py` will audit
-them in T2.5, before any plan can be published.
+| Operation | Highest EIRP | Source |
+| --- | --- | --- |
+| 2.4 GHz, U-NII-1, U-NII-3 | 30 dBm | 15.247(b), 15.407(a)(1), (a)(3) |
+| U-NII-2A, U-NII-2C | 24 dBm | 15.407(a)(2) |
+| 6 GHz standard power | 36 dBm, and the AFC grant | 15.407(a)(4) |
+| 6 GHz low-power indoor | 5 dBm per MHz transmitted, at most 30 dBm | 15.407(a)(5) |
+
+Low-power indoor therefore allows 18, 21, 24, 27 and 30 dBm at 20, 40, 80, 160
+and 320 MHz, and less when part of the block is punctured.
+
+At 2.4 and 5 GHz the rules limit conducted power and allow 6 dBi of antenna gain
+on top. We apply the same figure to EIRP, which is up to 6 dB stricter.
+
+`verify/rrm_verifier.py` enforces these limits. `allowed_options` does not filter
+by them, so a solver must check `ChannelTable.max_eirp_qdbm` itself.

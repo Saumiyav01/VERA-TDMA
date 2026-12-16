@@ -15,7 +15,13 @@ PACKAGE = Path(vera_tdma.__file__).parent
 VERIFY = PACKAGE / "verify"
 
 # Package modules that verify/ may import, besides its own.
-ALLOWED = {"vera_tdma.coordinates", "vera_tdma.core.ids"}
+ALLOWED = {
+    "vera_tdma.coordinates",
+    "vera_tdma.core.ids",
+    "vera_tdma.rrm.channels",
+    "vera_tdma.rrm.interference",
+    "vera_tdma.rrm.model",
+}
 ALLOWED_PREFIXES = ("vera_tdma.io", "vera_tdma.verify")
 # Nothing verify/ reaches, even indirectly, may be one of these.
 FORBIDDEN = (
@@ -28,6 +34,8 @@ FORBIDDEN = (
     "vera_tdma.core.indexed_graph",
     "vera_tdma.golden",
     "vera_tdma.optimization",
+    "vera_tdma.rrm.objective",
+    "vera_tdma.rrm.solvers",
     "vera_tdma.scheduling",
     "vera_tdma.tdma",
 )

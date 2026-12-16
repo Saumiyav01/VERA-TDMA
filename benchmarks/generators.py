@@ -127,7 +127,12 @@ def generate_site(
                     None if layout.client_qdbm is None else rng.randint(*layout.client_qdbm)
                 ),
             )
-            legal = [o for o in allowed_options(radio, site, NOW) if _coexists(o, live)]
+            legal = [
+                option
+                for option in allowed_options(radio, site, NOW)
+                if radio.eirp_qdbm <= load_channel_table("US").max_eirp_qdbm(option)
+                and _coexists(option, live)
+            ]
             live.append(legal[rng.randrange(len(legal))])
             radios.append(replace(radio, live_option=live[-1]))
     return replace(site, radios=tuple(radios), measured_rssi_qdbm=_rssi(rng, layout, radios, site))

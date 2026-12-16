@@ -396,6 +396,47 @@ class PlanResult(_Record):
         return cls(**values)
 
 
+@dataclass(frozen=True)
+class RrmWeights(_Record):
+    """Weights of the RRM cost, in milli 20 MHz-equivalent airtime.
+
+    The defaults are placeholders, not calibrated values.
+
+    * ``beta_milli``: reward per doubling of channel width, by band;
+    * ``lambda_v_milli``: cost of moving one radio off its live option;
+    * ``max_radio_loss_milli``: optional limit on what any one radio may lose.
+    """
+
+    beta_milli: Mapping[Band, int] = field(
+        default_factory=lambda: {"2g4": 0, "5g": 500, "6g": 1000}
+    )
+    lambda_v_milli: int = 100
+    max_radio_loss_milli: int | None = None
+
+    def __post_init__(self) -> None:
+        beta = _mapping(self.beta_milli, "beta_milli")
+        if set(beta) != set(BANDS):
+            raise ValueError(f"beta_milli needs exactly the bands {', '.join(BANDS)}")
+        _optional_integer(self.max_radio_loss_milli, "max_radio_loss_milli")
+        _integer(self.lambda_v_milli, "lambda_v_milli")
+        for value in (*beta.values(), self.lambda_v_milli, self.max_radio_loss_milli or 0):
+            _integer(value, "weight")
+            if value < 0:
+                raise ValueError("weights must not be negative")
+        _set(self, "beta_milli", MappingProxyType(beta))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "beta_milli": dict(sorted(self.beta_milli.items())),
+            "lambda_v_milli": self.lambda_v_milli,
+            "max_radio_loss_milli": self.max_radio_loss_milli,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "RrmWeights":
+        return cls(**_known_fields(cls, data))
+
+
 def utc(value: Any, name: str) -> datetime:
     """Return ``value`` if it is a UTC time; naive and other-zone times are errors."""
     _instance(value, datetime, name)

@@ -12,11 +12,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import ROUND_FLOOR, Context, Decimal, localcontext
 from functools import lru_cache
+from itertools import combinations
 from types import MappingProxyType
 from typing import Any, Literal, get_args
 
 from ..core.node import Node
-from ..tdma.geometry import candidate_pairs
+from ..core.spatial import candidate_pairs
 from .model import BANDS, Band, Radio, SitePlan, WidthMhz
 
 # Signal-detect threshold on v's primary 20 MHz, by the width of u's transmission:
@@ -136,7 +137,10 @@ def path_loss_qdb(
 
 
 def build_interference(
-    site: SitePlan, model: PathLossModel = DEFAULT_PATH_LOSS
+    site: SitePlan,
+    model: PathLossModel = DEFAULT_PATH_LOSS,
+    *,
+    check_all_pairs: bool = False,
 ) -> InterferenceGraph:
     """Compute the weights between all radios that share a band.
 
@@ -145,11 +149,14 @@ def build_interference(
     what its absence from a neighbor report means. A radio with no coordinates
     and no measurements at all is an error, because it would look free of
     interference. Measurements for unknown radios or between bands are ignored.
+
+    ``check_all_pairs`` evaluates even pairs that the distance filter would skip.
+    The result is the same; the verifier uses it so as not to trust the filter.
     """
     weights: dict[tuple[str, str], DirectedWeight] = {}
     for band in BANDS:
         radios = [radio for radio in site.radios if radio.band == band]
-        for i, j in _pairs_to_check(site, radios, model):
+        for i, j in _pairs_to_check(site, radios, model, check_all_pairs):
             u, v = radios[i], radios[j]
             there, back = _weight(site, model, u, v), _weight(site, model, v, u)
             total = sum(
@@ -227,7 +234,7 @@ def _power_of_ten(numerator: int, denominator: int) -> Decimal:
 
 
 def _pairs_to_check(
-    site: SitePlan, radios: list[Radio], model: PathLossModel
+    site: SitePlan, radios: list[Radio], model: PathLossModel, check_all_pairs: bool
 ) -> list[tuple[int, int]]:
     """Index pairs ``i < j`` that may interfere; all others certainly do not."""
     if len(radios) < 2:
@@ -244,6 +251,8 @@ def _pairs_to_check(
         raise ValueError(
             f"radio {radios[i].radio_id!r} has neither AP coordinates nor measured RSSI"
         )
+    if check_all_pairs:
+        return list(combinations(range(len(radios)), 2))
     nodes = []
     for i in placed:
         x, y, _ = site.ap_coordinates_m[radios[i].ap_id]
