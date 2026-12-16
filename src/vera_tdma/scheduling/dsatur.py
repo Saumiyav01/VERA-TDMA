@@ -1,6 +1,7 @@
 """Deterministic DSATUR initial coloring for conflict graphs."""
 
 from collections.abc import Mapping
+from heapq import heapify, heappop, heappush
 from typing import Any
 
 import networkx as nx
@@ -23,22 +24,42 @@ def dsatur_color(conflict_graph: nx.Graph | IndexedGraph) -> tuple[dict[str, int
 
 
 def dsatur_indexed(model: ConflictModel) -> list[int]:
-    """DSATUR on integer nodes; index order is the final tie-break."""
+    """DSATUR on integer nodes in O((n + m) log n); index order breaks ties.
+
+    ``buckets[s]`` is a heap of nodes that reached saturation ``s``, ordered by
+    descending degree and then index. A node is pushed again whenever its
+    saturation grows, and its older entries are skipped when they surface, so
+    there are at most ``n + 2m`` entries in total.
+    """
     n = model.num_nodes
     colors = [-1] * n
     neighbor_colors: list[set[int]] = [set() for _ in range(n)]
     degrees = [len(model.neighbors(v)) for v in range(n)]
-    uncolored = list(range(n))
-    while uncolored:
-        # ``max`` keeps the first of equals, which is the lowest index.
-        selected = max(uncolored, key=lambda v: (len(neighbor_colors[v]), degrees[v]))
-        uncolored.remove(selected)
+    buckets: list[list[tuple[int, int]]] = [[(-degrees[v], v) for v in range(n)]]
+    heapify(buckets[0])
+    top = 0  # no bucket above this one holds a current entry
+    remaining = n
+    while remaining:
+        while not buckets[top]:
+            top -= 1
+        _, selected = heappop(buckets[top])
+        if colors[selected] >= 0 or len(neighbor_colors[selected]) != top:
+            continue  # outdated entry
         color = 0
         while color in neighbor_colors[selected]:
             color += 1
         colors[selected] = color
+        remaining -= 1
         for neighbor in model.neighbors(selected):
-            neighbor_colors[neighbor].add(color)
+            seen = neighbor_colors[neighbor]
+            if colors[neighbor] >= 0 or color in seen:
+                continue
+            seen.add(color)
+            saturation = len(seen)
+            if saturation == len(buckets):
+                buckets.append([])
+            heappush(buckets[saturation], (-degrees[neighbor], neighbor))
+            top = max(top, saturation)
     return colors
 
 

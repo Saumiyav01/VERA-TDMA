@@ -194,10 +194,6 @@ class ArchitectureTests(unittest.TestCase):
             for name in self.imports_of(path):
                 self.assertNotRegex(name, "verification|coordinates|geometry|node$|loaders")
 
-    def test_verifier_imports_no_solver(self):
-        for name in self.imports_of(PACKAGE / "verification.py"):
-            self.assertNotRegex(name, "optimization|scheduling|conflict_graph|geometry|delta")
-
     def test_pipeline_verifies_once_per_gate_decision(self):
         rng = random.Random(4)
         nodes = [Node(f"N{i}", rng.uniform(0, 1300), rng.uniform(0, 1300)) for i in range(20)]

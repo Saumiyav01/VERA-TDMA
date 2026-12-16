@@ -24,7 +24,7 @@ from .core.gate import (
     gate_candidate,
     withhold_for_matrix,
 )
-from .core.indexed_graph import as_indexed
+from .core.indexed_graph import IndexedGraph, as_indexed
 from .core.manifest import build_manifest, canonical_sha256
 from .core.node import Node
 from .golden import run_golden_tests
@@ -64,10 +64,13 @@ def _verify(
     coloring: dict[str, int],
     range_m: float,
     inclusive: bool,
+    conflict: IndexedGraph,
 ) -> VerificationResult | None:
     """Run the independent verifier; ``None`` means it could not run."""
     try:
-        return verify_schedule(nodes, coloring, range_m, inclusive)
+        return verify_schedule(
+            nodes, coloring, range_m, inclusive, scheduler_edges=conflict.edges()
+        )
     except (TypeError, ValueError, ArithmeticError):
         return None
 
@@ -112,7 +115,9 @@ def build_result(
     conflict = build_conflict_graph(communication)
     indexed_conflict = as_indexed(conflict)
     initial_coloring, initial_slots = dsatur_color(indexed_conflict)
-    initial_verification = _verify(ordered_nodes, initial_coloring, range_m, inclusive)
+    initial_verification = _verify(
+        ordered_nodes, initial_coloring, range_m, inclusive, indexed_conflict
+    )
     lower_bound = frame_length_lower_bound(indexed_conflict, communication)
 
     class_result = None
@@ -140,7 +145,9 @@ def build_result(
                     lower_bound=lower_bound,
                 )
                 candidate = dict(kempe_result.coloring)
-            candidate_verification = _verify(ordered_nodes, candidate, range_m, inclusive)
+            candidate_verification = _verify(
+                ordered_nodes, candidate, range_m, inclusive, indexed_conflict
+            )
         except (TypeError, ValueError, RuntimeError, ArithmeticError) as exc:
             optimizer_error = f"optimizer raised {type(exc).__name__}: {exc}"
 

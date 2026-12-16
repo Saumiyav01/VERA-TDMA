@@ -116,7 +116,9 @@ which is explicitly not an exact optimality gap.
 
 Unless `validation.run_golden_tests` is false, the CLI first runs ten built-in
 golden topologies (`vera_tdma.golden`) and halts with exit code 3 if any fails.
-The verifier cross-checks its own conflict set against `networkx.power(G, 2)`.
+The verifier (`vera_tdma.verify`) shares no code with the scheduler. The conflicts
+it rebuilds must match both `networkx.power(G, 2)` and the conflict graph the
+scheduler used; any difference withholds the schedule.
 
 ### Examples
 

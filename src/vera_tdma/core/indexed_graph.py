@@ -1,6 +1,6 @@
 """Conflict graphs on integer nodes, free of coordinates and NetworkX attributes."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -54,6 +54,13 @@ class IndexedGraph:
 
     def is_valid_move(self, colors: Sequence[int], v: int, color: int) -> bool:
         return all(colors[neighbor] != color for neighbor in self.adjacency[v])
+
+    def edges(self) -> Iterator[tuple[str, str]]:
+        """Every edge once, as node IDs."""
+        for v, neighbors in enumerate(self.adjacency):
+            for neighbor in neighbors:
+                if v < neighbor:
+                    yield self.ids.id_of(v), self.ids.id_of(neighbor)
 
     def colors_from(self, coloring: Mapping[str, Any]) -> list[int]:
         """Convert a complete, conflict-free ``ID -> color`` mapping to a list."""

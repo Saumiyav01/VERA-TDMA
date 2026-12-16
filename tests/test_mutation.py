@@ -5,9 +5,11 @@ from unittest.mock import patch
 
 import networkx as nx
 
-from vera_tdma import verification
+from vera_tdma.cli import build_result
 from vera_tdma.coordinates import Node
+from vera_tdma.tdma.geometry import within_range
 from vera_tdma.verification import verify_matrix_consistency, verify_schedule
+from vera_tdma.verify import tdma_verifier
 
 CHAIN = [Node("A", 0, 0), Node("B", 400, 0), Node("C", 800, 0), Node("D", 1200, 0)]
 GOOD = {"A": 0, "B": 1, "C": 2, "D": 0}
@@ -63,13 +65,80 @@ class VerifierMutationTests(unittest.TestCase):
         )
 
     def test_disagreement_with_networkx_power_is_reported(self):
-        verification._derive_geometry.cache_clear()
+        tdma_verifier._cached_geometry.cache_clear()
         try:
-            with patch.object(verification.nx, "power", return_value=nx.Graph()):
+            with patch.object(tdma_verifier.nx, "power", return_value=nx.Graph()):
                 result = verify_schedule(CHAIN, GOOD)
         finally:
-            verification._derive_geometry.cache_clear()
+            tdma_verifier._cached_geometry.cache_clear()
         self.assertFalse(result.valid)
+        self.assertEqual(result.violations[0].conflict_type, "crosscheck_mismatch")
+
+
+class SchedulerMutationTests(unittest.TestCase):
+    """A broken scheduler must be caught even when its schedule looks harmless."""
+
+    NODES = CHAIN + [Node("Far", 5000, 0), Node("Edge", 5500, 0)]
+
+    def assert_rejected(self, target, broken):
+        self.assertEqual(build_result(self.NODES)["publication"]["status"], "PUBLISHED")
+        with patch(target, new=broken):
+            result = build_result(self.NODES)
+        self.assertEqual(result["publication"]["status"], "WITHHELD")
+        self.assertEqual(result["node_to_slot"], {})
+        mismatches = [
+            v["message"]
+            for v in result["violations"]
+            if v["conflict_type"] == "crosscheck_mismatch"
+        ]
+        self.assertEqual(len(mismatches), 1)
+        self.assertIn("the scheduler's conflict graph", mismatches[0])
+        return mismatches[0], result
+
+    def test_broken_within_range_is_rejected(self):
+        def never(*_args):
+            return False
+
+        def strict_at_the_boundary(first, second, range_m, _inclusive=True):
+            return within_range(first, second, range_m, False)
+
+        def slightly_short(first, second, range_m, inclusive=True):
+            return within_range(first, second, range_m - 1, inclusive)
+
+        for broken in (never, strict_at_the_boundary, slightly_short):
+            with self.subTest(mutation=broken.__name__):
+                message, _ = self.assert_rejected(
+                    "vera_tdma.communication_graph.within_range", broken
+                )
+                self.assertNotIn(" 0 missing", message)
+
+    def test_extra_links_are_rejected_although_no_two_nodes_collide(self):
+        def too_generous(first, second, range_m, inclusive=True):
+            return within_range(first, second, range_m * 2, inclusive)
+
+        with patch("vera_tdma.communication_graph.is_candidate", return_value=True):
+            message, result = self.assert_rejected(
+                "vera_tdma.communication_graph.within_range", too_generous
+            )
+        self.assertIn(" 0 missing", message)
+        # Only the three-way check can see this fault: the coloring is valid.
+        self.assertEqual(len(result["violations"]), 1)
+
+    def test_broken_candidate_filter_is_rejected(self):
+        self.assert_rejected(
+            "vera_tdma.communication_graph.is_candidate", lambda *_args: False
+        )
+
+    def test_broken_distance_two_expansion_is_rejected(self):
+        def direct_links_only(communication):
+            return communication
+
+        self.assert_rejected("vera_tdma.cli.build_conflict_graph", direct_links_only)
+
+    def test_edges_to_unknown_nodes_are_rejected(self):
+        result = verify_schedule(
+            [Node("A", 0, 0)], {"A": 0}, scheduler_edges=[("A", "ghost")]
+        )
         self.assertEqual(result.violations[0].conflict_type, "crosscheck_mismatch")
 
 

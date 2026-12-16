@@ -1,10 +1,12 @@
+import random
 import unittest
 from itertools import combinations
 
 import networkx as nx
 
 from vera_tdma.conflict_graph import build_conflict_graph
-from vera_tdma.scheduling.dsatur import dsatur_color, validate_coloring
+from vera_tdma.core.indexed_graph import IndexedGraph
+from vera_tdma.scheduling.dsatur import dsatur_color, dsatur_indexed, validate_coloring
 
 
 def graph_with(nodes, edges):
@@ -128,6 +130,27 @@ class DsaturTests(unittest.TestCase):
                 colors, count = dsatur_color(graph)
                 self.assert_valid_and_edge_safe(graph, colors, count)
                 self.assertGreaterEqual(count, chromatic_number_brute_force(graph))
+
+    def test_bucket_queue_makes_the_same_choices_as_the_textbook_algorithm(self):
+        def textbook(graph):
+            colors = [-1] * graph.num_nodes
+            for _ in colors:
+                def key(v):
+                    used = {colors[u] for u in graph.neighbors(v)} - {-1}
+                    return -len(used), -len(graph.neighbors(v)), v
+
+                v = min((v for v, color in enumerate(colors) if color < 0), key=key)
+                used = {colors[u] for u in graph.neighbors(v)}
+                colors[v] = next(c for c in range(len(colors)) if c not in used)
+            return colors
+
+        rng = random.Random(10)
+        for _ in range(200):
+            names = [f"N{i}" for i in range(rng.randint(0, 40))]
+            density = rng.random()
+            edges = [pair for pair in combinations(names, 2) if rng.random() < density]
+            graph = IndexedGraph.from_edges(names, edges)
+            self.assertEqual(dsatur_indexed(graph), textbook(graph))
 
     def test_validator_rejects_incomplete_invalid_and_noncontiguous_colorings(self):
         graph = graph_with(["A", "B"], [("A", "B")])
