@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from time import perf_counter
+from time import monotonic
 from typing import Any
 
 import networkx as nx
@@ -10,6 +10,13 @@ import networkx as nx
 from ..coordinates import Node
 from ..ordering import natural_sort_key
 from ..verification import VerificationResult, verify_schedule
+
+# Backtracking calls between wall-clock checks (same interval as exact_solver).
+_TIME_CHECK_INTERVAL = 256
+
+
+class _DeadlineExpired(Exception):
+    """Raised inside backtracking when the deadline passes."""
 
 
 @dataclass(frozen=True)
@@ -46,9 +53,10 @@ def eliminate_classes(
     ``communication_range_m`` / ``inclusive_range`` select the range policy used
     by the independent verifier; when omitted they are read from
     ``conflict_graph.graph`` (set by ``build_communication_graph``) and finally
-    default to 500 m inclusive. ``deadline`` is an absolute ``perf_counter()``
-    timestamp; once passed, refinement stops and the best verified coloring so
-    far is returned with ``budget_exhausted=True``.
+    default to 500 m inclusive. ``deadline`` is an absolute ``time.monotonic()``
+    timestamp, also checked during backtracking; once passed, refinement stops
+    and the best verified coloring so far is returned with
+    ``budget_exhausted=True``.
 
     Candidate classes are attempted in ascending class size (smallest first),
     then ascending numeric color. Nodes within a class are reassigned by
@@ -80,7 +88,7 @@ def eliminate_classes(
     budget_exhausted = False
 
     while current:
-        if deadline is not None and perf_counter() > deadline:
+        if deadline is not None and monotonic() >= deadline:
             budget_exhausted = True
             break
         slots = sorted(set(current.values()))
@@ -92,18 +100,23 @@ def eliminate_classes(
         accepted = False
 
         for eliminated_color, class_nodes in candidate_classes:
-            if deadline is not None and perf_counter() > deadline:
+            if deadline is not None and monotonic() >= deadline:
                 budget_exhausted = True
                 break
             attempts += 1
             remaining_slots = [slot for slot in slots if slot != eliminated_color]
-            reassigned = _reassign_class(
-                conflict_graph,
-                current,
-                class_nodes,
-                eliminated_color,
-                remaining_slots,
-            )
+            try:
+                reassigned = _reassign_class(
+                    conflict_graph,
+                    current,
+                    class_nodes,
+                    eliminated_color,
+                    remaining_slots,
+                    deadline,
+                )
+            except _DeadlineExpired:
+                budget_exhausted = True
+                break
             if reassigned is None:
                 continue
 
@@ -199,7 +212,12 @@ def _reassign_class(
     class_nodes: list[str],
     eliminated_color: int,
     available_slots: list[int],
+    deadline: float | None = None,
 ) -> dict[str, int] | None:
+    """Move every node of a class to another slot, or return ``None``.
+
+    Raises ``_DeadlineExpired`` if ``deadline`` passes during the search.
+    """
     if not available_slots:
         return None
 
@@ -211,7 +229,17 @@ def _reassign_class(
     for node in class_nodes:
         del working[node]
 
+    calls = 0
+
     def assign(index: int) -> bool:
+        nonlocal calls
+        calls += 1
+        if (
+            deadline is not None
+            and calls % _TIME_CHECK_INTERVAL == 0
+            and monotonic() >= deadline
+        ):
+            raise _DeadlineExpired
         if index == len(ordered_class):
             return True
         node = ordered_class[index]

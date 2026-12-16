@@ -3,6 +3,8 @@ from unittest.mock import patch
 
 import networkx as nx
 
+from vera_tdma.bounds import frame_length_lower_bound
+from vera_tdma.cli import build_result, format_report
 from vera_tdma.coordinates import Node
 from vera_tdma.optimization.kempe import _kempe_components, kempe_refine
 from vera_tdma.verification import verify_schedule
@@ -144,6 +146,45 @@ class KempeRefinementTests(unittest.TestCase):
 
         self.assertTrue(observed_pairs)
         self.assertEqual(observed_pairs[:6], [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)])
+
+    def test_exits_immediately_with_zero_swaps_at_the_lower_bound(self):
+        graph = two_disjoint_edges()
+        coloring = {"A": 0, "B": 1, "C": 0, "D": 1}
+        self.assertEqual(frame_length_lower_bound(graph), 2)
+        with patch("vera_tdma.optimization.kempe._kempe_components") as components:
+            result = kempe_refine(graph, coloring, lower_bound=2)
+        components.assert_not_called()
+        self.assertEqual(result.attempted_swaps, 0)
+        self.assertEqual(result.trivial_swaps, 0)
+        self.assertEqual(result.nontrivial_swaps, 0)
+        self.assertEqual(result.coloring, coloring)
+        self.assertTrue(result.final_verification.valid)
+        self.assertFalse(result.budget_exhausted)
+
+    def test_searches_when_above_the_lower_bound(self):
+        result = kempe_refine(
+            two_disjoint_edges(), {"A": 0, "B": 1, "C": 0, "D": 1}, lower_bound=1
+        )
+        self.assertEqual(result.attempted_swaps, 2)
+
+    def test_counts_single_node_and_multi_node_swaps_separately(self):
+        graph = two_disjoint_edges()
+        graph.add_node("E", x_m=5000, y_m=0)
+        result = kempe_refine(graph, {"A": 0, "B": 1, "C": 0, "D": 1, "E": 0})
+        self.assertEqual(result.trivial_swaps, 1)
+        self.assertEqual(result.nontrivial_swaps, 2)
+        self.assertEqual(result.attempted_swaps, 3)
+
+    def test_pipeline_passes_the_bound_and_reports_both_swap_counts(self):
+        result = build_result([Node("A", 0, 0), Node("B", 100, 0)])
+        audit = result["optimization_audit"]
+        self.assertEqual(result["metrics"]["lower_bound_gap"], 0)
+        self.assertEqual(audit["kempe_attempts"], 0)
+        self.assertEqual(audit["kempe_trivial_swaps"], 0)
+        self.assertEqual(audit["kempe_nontrivial_swaps"], 0)
+        report = format_report(result)
+        self.assertIn("Single-Node Swaps: 0", report)
+        self.assertIn("Multi-Node Swaps: 0", report)
 
     def test_final_slot_count_never_exceeds_input(self):
         graph = two_disjoint_edges()

@@ -7,7 +7,7 @@ import sys
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
-from time import perf_counter
+from time import monotonic
 from typing import Any
 
 from .bounds import frame_length_lower_bound
@@ -172,7 +172,7 @@ def build_result(
         publication_detail = "optimized schedule passed independent verification"
         candidate = dict(initial_coloring)
         budget = cfg.scheduling.optimization_time_budget_seconds
-        deadline = None if budget is None else perf_counter() + budget
+        deadline = None if budget is None else monotonic() + budget
         options: dict[str, Any] = {
             "communication_range_m": range_m,
             "inclusive_range": inclusive,
@@ -186,7 +186,9 @@ def build_result(
                 class_result = eliminate_classes(conflict, candidate, **options)
                 candidate = dict(class_result.coloring)
             if cfg.scheduling.enable_kempe_refinement:
-                kempe_result = kempe_refine(conflict, candidate, **options)
+                kempe_result = kempe_refine(
+                    conflict, candidate, lower_bound=lower_bound, **options
+                )
                 candidate = dict(kempe_result.coloring)
             candidate_verification = _verify(ordered_nodes, candidate, range_m, inclusive)
         except (TypeError, ValueError, RuntimeError, ArithmeticError) as exc:
@@ -270,6 +272,12 @@ def build_result(
         ),
         "kempe_attempts": (
             kempe_result.attempted_swaps if kempe_result is not None else None
+        ),
+        "kempe_trivial_swaps": (
+            kempe_result.trivial_swaps if kempe_result is not None else None
+        ),
+        "kempe_nontrivial_swaps": (
+            kempe_result.nontrivial_swaps if kempe_result is not None else None
         ),
         "accepted_kempe_moves": (
             kempe_result.accepted_improvements if kempe_result is not None else None
@@ -460,6 +468,8 @@ def format_report(result: dict[str, Any]) -> str:
                 f"  Class Elimination Attempts: {attempts if attempts is not None else 'N/A (did not run)'}",
                 f"  Accepted Eliminations: {audit['accepted_eliminations']}",
                 f"  Kempe Attempts: {audit['kempe_attempts']}",
+                f"    Single-Node Swaps: {audit['kempe_trivial_swaps']}",
+                f"    Multi-Node Swaps: {audit['kempe_nontrivial_swaps']}",
                 f"  Accepted Kempe Moves: {audit['accepted_kempe_moves']}",
                 f"  Time Budget Exhausted: {audit['optimization_budget_exhausted']}",
             ]

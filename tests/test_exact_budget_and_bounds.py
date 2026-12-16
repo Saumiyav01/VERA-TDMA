@@ -1,4 +1,5 @@
 import itertools
+import math
 import random
 import time
 import unittest
@@ -13,7 +14,11 @@ from vera_tdma.bounds import (
 from vera_tdma.communication_graph import build_communication_graph
 from vera_tdma.conflict_graph import build_conflict_graph
 from vera_tdma.coordinates import Node
-from vera_tdma.optimization.class_elimination import eliminate_classes
+from vera_tdma.optimization.class_elimination import (
+    _DeadlineExpired,
+    _reassign_class,
+    eliminate_classes,
+)
 from vera_tdma.optimization.exact_solver import solve_exact
 from vera_tdma.optimization.kempe import kempe_refine
 from vera_tdma.scheduling.dsatur import dsatur_color
@@ -137,7 +142,7 @@ class OptimizerBudgetTests(unittest.TestCase):
         self.assertFalse(result.budget_exhausted)
 
     def test_expired_deadline_stops_refinement_but_keeps_a_valid_schedule(self):
-        expired = time.perf_counter() - 1.0
+        expired = time.monotonic() - 1.0
         eliminated = eliminate_classes(self.conflict, self.coloring, deadline=expired)
         self.assertTrue(eliminated.budget_exhausted)
         self.assertEqual(eliminated.coloring, self.coloring)
@@ -145,6 +150,65 @@ class OptimizerBudgetTests(unittest.TestCase):
         self.assertTrue(refined.budget_exhausted)
         self.assertTrue(refined.final_verification.valid)
         self.assertEqual(refined.coloring, self.coloring)
+
+    def test_kempe_stops_once_an_accepted_swap_reaches_the_lower_bound(self):
+        _, communication, conflict = random_conflict_graph(4, 20, 1300)
+        bound = frame_length_lower_bound(conflict, communication)
+        coloring = eliminate_classes(conflict, dsatur_color(conflict)[0]).coloring
+        stopped = kempe_refine(conflict, coloring, lower_bound=bound)
+        full = kempe_refine(conflict, coloring)
+        self.assertEqual((stopped.slots_before, stopped.slots_after), (bound + 1, bound))
+        self.assertEqual(stopped.accepted_improvements, 1)
+        self.assertEqual(stopped.coloring, full.coloring)
+        self.assertLess(stopped.attempted_swaps, full.attempted_swaps)
+
+    def test_backtracking_checks_the_deadline_every_256_calls(self):
+        # Moving 300 unconstrained nodes takes 301 recursive calls.
+        graph = nx.Graph()
+        members = [f"M{i}" for i in range(300)]
+        graph.add_nodes_from([*members, "Other"])
+        coloring = {**dict.fromkeys(members, 0), "Other": 1}
+        expired = time.monotonic() - 1.0
+        with self.assertRaises(_DeadlineExpired):
+            _reassign_class(graph, coloring, members, 0, [1], expired)
+        # Fewer than 256 calls never reach a check; no deadline never stops.
+        few = members[:100]
+        self.assertIsNotNone(_reassign_class(graph, coloring, few, 0, [1], expired))
+        self.assertIsNotNone(_reassign_class(graph, coloring, members, 0, [1]))
+
+
+class ThousandNodeBudgetTests(unittest.TestCase):
+    """A 5 s budget must be honored within 5.5 s at N = 1000.
+
+    This is ``dense_random`` seed 1 of the benchmark families. One of its color
+    classes sends ``_reassign_class`` into very deep backtracking.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        rng = random.Random("dense_random-1000-1")
+        side = 300 * math.sqrt(1000) * 0.8
+        nodes = [
+            Node(f"N{i:03d}", rng.uniform(0, side), rng.uniform(0, side))
+            for i in range(1000)
+        ]
+        cls.conflict = build_conflict_graph(build_communication_graph(nodes))
+        cls.coloring, _ = dsatur_color(cls.conflict)
+
+    def assert_stops_within_budget(self, optimizer):
+        started = time.monotonic()
+        result = optimizer(self.conflict, self.coloring, deadline=started + 5.0)
+        elapsed = time.monotonic() - started
+        self.assertTrue(result.budget_exhausted)
+        self.assertLess(elapsed, 5.5)
+        self.assertTrue(result.final_verification.valid)
+        self.assertLessEqual(result.slots_after, result.slots_before)
+
+    def test_class_elimination_honors_the_budget(self):
+        self.assert_stops_within_budget(eliminate_classes)
+
+    def test_kempe_refinement_honors_the_budget(self):
+        self.assert_stops_within_budget(kempe_refine)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from time import perf_counter
+from time import monotonic
 
 import networkx as nx
 
@@ -14,7 +14,12 @@ from .class_elimination import eliminate_classes, range_policy
 
 @dataclass(frozen=True)
 class KempeRefinementResult:
-    """Refined coloring and details about attempted and accepted swaps."""
+    """Refined coloring and details about attempted and accepted swaps.
+
+    ``attempted_swaps`` is the sum of ``trivial_swaps`` (the component is a
+    single node, so the swap just recolors it) and ``nontrivial_swaps`` (two or
+    more nodes). A trivial swap can still enable a class elimination.
+    """
 
     coloring: dict[str, int]
     slots_before: int
@@ -25,6 +30,8 @@ class KempeRefinementResult:
     final_verification: VerificationResult
     accepted_verifications: tuple[VerificationResult, ...]
     budget_exhausted: bool = False
+    trivial_swaps: int = 0
+    nontrivial_swaps: int = 0
 
 
 def kempe_refine(
@@ -34,6 +41,7 @@ def kempe_refine(
     communication_range_m: float | None = None,
     inclusive_range: bool | None = None,
     deadline: float | None = None,
+    lower_bound: int | None = None,
 ) -> KempeRefinementResult:
     """Use deterministic two-color component swaps to enable class reduction.
 
@@ -43,9 +51,14 @@ def kempe_refine(
     order. A candidate is retained only if Phase 6 class elimination and the
     independent Phase 5 verifier together produce a strict slot reduction.
 
-    The range policy and ``deadline`` (absolute ``perf_counter()`` timestamp)
+    The range policy and ``deadline`` (absolute ``time.monotonic()`` timestamp)
     behave as in :func:`eliminate_classes`; on expiry the best verified
     coloring so far is returned with ``budget_exhausted=True``.
+
+    ``lower_bound`` is a proven lower bound on the slot count, normally from
+    :func:`~vera_tdma.bounds.frame_length_lower_bound`. Once the slot count
+    reaches it no further reduction is possible, so the search stops. When it
+    is omitted the search runs until no swap helps.
     """
     _validate_graph(conflict_graph)
     original = dict(coloring)
@@ -69,7 +82,8 @@ def kempe_refine(
     }
     original_slot_count = len(set(original.values()))
     current = dict(original)
-    attempted_swaps = 0
+    trivial_swaps = 0
+    nontrivial_swaps = 0
     accepted_improvements = 0
     current_verification = initial_verification
     accepted_verifications: list[VerificationResult] = []
@@ -78,6 +92,8 @@ def kempe_refine(
     while not budget_exhausted:
         improved = False
         current_slot_count = len(set(current.values()))
+        if lower_bound is not None and current_slot_count <= lower_bound:
+            break
         slots = sorted(set(current.values()))
         color_pairs = [
             (first, second)
@@ -89,10 +105,13 @@ def kempe_refine(
                 conflict_graph, current, first_color, second_color
             )
             for component in components:
-                if deadline is not None and perf_counter() > deadline:
+                if deadline is not None and monotonic() >= deadline:
                     budget_exhausted = True
                     break
-                attempted_swaps += 1
+                if len(component) == 1:
+                    trivial_swaps += 1
+                else:
+                    nontrivial_swaps += 1
                 swapped = dict(current)
                 for node in component:
                     swapped[node] = (
@@ -107,6 +126,9 @@ def kempe_refine(
                 elimination = eliminate_classes(
                     conflict_graph, swapped, **elimination_options
                 )
+                if deadline is not None and elimination.budget_exhausted:
+                    # Its best coloring may still be an improvement; keep it below.
+                    budget_exhausted = True
                 candidate = elimination.coloring
                 candidate_slot_count = len(set(candidate.values()))
                 if candidate_slot_count >= current_slot_count:
@@ -137,12 +159,14 @@ def kempe_refine(
         coloring=current,
         slots_before=original_slot_count,
         slots_after=len(set(current.values())),
-        attempted_swaps=attempted_swaps,
+        attempted_swaps=trivial_swaps + nontrivial_swaps,
         accepted_improvements=accepted_improvements,
         initial_verification=initial_verification,
         final_verification=current_verification,
         accepted_verifications=tuple(accepted_verifications),
         budget_exhausted=budget_exhausted,
+        trivial_swaps=trivial_swaps,
+        nontrivial_swaps=nontrivial_swaps,
     )
 
 
