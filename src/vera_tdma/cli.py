@@ -1,5 +1,6 @@
 """Production command-line orchestration and reporting."""
 
+import argparse
 import dataclasses
 import json
 import sys
@@ -9,9 +10,18 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
+import networkx as nx
+
 from .bounds import frame_length_lower_bound
 from .communication_graph import build_communication_graph
-from .config import AppConfig, ConfigError, OutputConfig, load_config
+from .config import (
+    EXACT_BACKENDS,
+    AppConfig,
+    ConfigError,
+    ExactSolverConfig,
+    OutputConfig,
+    load_config,
+)
 from .conflict_graph import build_conflict_graph
 from .core.gate import (
     LOWER_BOUND_TRIPWIRE,
@@ -35,6 +45,7 @@ from .io.loaders import (
     load_cli_coordinates,
 )
 from .optimization.class_elimination import eliminate_classes
+from .optimization.cpsat_solver import cpsat_available, solve_cpsat
 from .optimization.exact_solver import solve_exact
 from .optimization.kempe import kempe_refine
 from .ordering import natural_sort_key
@@ -85,7 +96,7 @@ def build_result(
     nodes: Sequence[Node],
     *,
     run_exact: bool = False,
-    exact_max_nodes: int = DEFAULT_EXACT_MAX_NODES,
+    exact_max_nodes: int | None = None,
     config: AppConfig | None = None,
 ) -> dict[str, Any]:
     """Run the pipeline and return the deterministic machine-readable result.
@@ -94,10 +105,17 @@ def build_result(
     independent verifier passes it; otherwise the verified DSATUR baseline is
     published instead. If the baseline itself cannot be verified, nothing is
     published (``publication.status == "WITHHELD"``).
+
+    ``exact_max_nodes`` overrides the configured node limit of the configured
+    exact backend. If that backend is CP-SAT and OR-Tools is missing,
+    backtracking runs instead with its own configured limit. The exact solver
+    only measures the published schedule; it never changes it.
     """
     if not nodes:
         raise ValueError("input must contain at least one node")
-    if type(exact_max_nodes) is not int or exact_max_nodes < 1:
+    if exact_max_nodes is not None and (
+        type(exact_max_nodes) is not int or exact_max_nodes < 1
+    ):
         raise ValueError("exact_max_nodes must be a positive integer")
 
     cfg = config if config is not None else AppConfig()
@@ -178,14 +196,16 @@ def build_result(
         if matrix_problems:
             decision = withhold_for_matrix(decision, matrix_problems)
 
+    exact_config = _resolve_exact_config(cfg.exact_solver, run_exact, exact_max_nodes)
     exact_block = _exact_block(
         conflict,
-        decision.slots,
-        run_exact=run_exact,
-        exact_max_nodes=exact_max_nodes,
-        timeout_seconds=cfg.exact_solver.timeout_seconds,
+        decision.coloring,
+        exact_config,
+        requested_backend=cfg.exact_solver.backend,
+        deterministic=cfg.scheduling.deterministic,
         lower_bound=lower_bound,
     )
+    cpsat_ran = exact_block["backend"] == "cpsat" and exact_block["solver_status"] is not None
     search_lower_bound = exact_block.pop("_search_lower_bound", 0)
     # The exact search may prove a stronger bound, so the tripwire is re-checked.
     decision = check_lower_bound(decision, search_lower_bound)
@@ -205,12 +225,8 @@ def build_result(
         ])
     manifest = build_manifest(
         ordered_nodes,
-        dataclasses.replace(
-            cfg,
-            exact_solver=dataclasses.replace(
-                cfg.exact_solver, enabled=run_exact, max_nodes=exact_max_nodes
-            ),
-        ),
+        dataclasses.replace(cfg, exact_solver=exact_config),
+        cpsat_ran=cpsat_ran,
     )
     best_lower_bound = max(lower_bound, search_lower_bound)
 
@@ -303,20 +319,44 @@ def _slot_matrix(
     }
 
 
+def _resolve_exact_config(
+    configured: ExactSolverConfig, run_exact: bool, max_nodes: int | None
+) -> ExactSolverConfig:
+    """The settings the exact solver really uses, after any fallback."""
+    if configured.backend == "cpsat":
+        # OR-Tools is slow to import, so it is looked for only when needed.
+        if not run_exact or cpsat_available():
+            return dataclasses.replace(
+                configured,
+                enabled=run_exact,
+                cpsat_max_nodes=max_nodes or configured.cpsat_max_nodes,
+            )
+        # A limit meant for CP-SAT would be far too high for backtracking.
+        return dataclasses.replace(configured, enabled=True, backend="backtrack")
+    return dataclasses.replace(
+        configured, enabled=run_exact, max_nodes=max_nodes or configured.max_nodes
+    )
+
+
 def _exact_block(
-    conflict: Any,
-    published_slots: int | None,
+    conflict: "nx.Graph[str]",
+    published: dict[str, int] | None,
+    settings: ExactSolverConfig,
     *,
-    run_exact: bool,
-    exact_max_nodes: int,
-    timeout_seconds: float,
+    requested_backend: str,
+    deterministic: bool,
     lower_bound: int,
 ) -> dict[str, Any]:
+    use_cpsat = settings.backend == "cpsat"
+    max_nodes = settings.cpsat_max_nodes if use_cpsat else settings.max_nodes
     base: dict[str, Any] = {
         "status": "SKIPPED",
-        "requested": run_exact,
-        "max_nodes": exact_max_nodes,
-        "time_limit_seconds": timeout_seconds,
+        "requested": settings.enabled,
+        "backend": settings.backend,
+        "requested_backend": requested_backend,
+        "solver_status": None,
+        "max_nodes": max_nodes,
+        "time_limit_seconds": settings.timeout_seconds,
         "chromatic_number": None,
         "lower_bound": lower_bound,
         "upper_bound": None,
@@ -325,34 +365,48 @@ def _exact_block(
         "optimality_gap": None,
         "relative_optimality_gap": None,
     }
-    if not run_exact:
+    if not settings.enabled:
         return base
-    if conflict.number_of_nodes() > exact_max_nodes:
+    if conflict.number_of_nodes() > max_nodes:
         base["status"] = "BOUNDED/SKIPPED"
         return base
 
-    exact_result = solve_exact(conflict, time_limit_seconds=timeout_seconds)
+    if use_cpsat:
+        # With nothing published the bound may be the culprit, so it is not used.
+        cpsat = solve_cpsat(
+            conflict,
+            coloring=published,
+            lower_bound=lower_bound if published is not None else 0,
+            time_limit_seconds=settings.timeout_seconds,
+            deterministic=deterministic,
+        )
+        is_optimal, solver_status = cpsat.is_optimal, cpsat.status
+        explored, runtime = cpsat.branches, cpsat.runtime_seconds
+        proven, optimum = cpsat.proven_lower_bound, cpsat.slots_after
+    else:
+        exact = solve_exact(conflict, time_limit_seconds=settings.timeout_seconds)
+        is_optimal, solver_status = exact.is_optimal, exact.status
+        explored, runtime = exact.nodes_explored, exact.runtime_seconds
+        proven, optimum = exact.lower_bound, exact.upper_bound
     base.update(
-        nodes_explored=exact_result.nodes_explored,
-        runtime_seconds=exact_result.runtime_seconds,
-        lower_bound=max(lower_bound, exact_result.lower_bound),
-        upper_bound=exact_result.upper_bound,
+        solver_status=solver_status,
+        nodes_explored=explored,
+        runtime_seconds=runtime,
+        lower_bound=max(lower_bound, proven),
+        upper_bound=optimum,
     )
-    base["_search_lower_bound"] = exact_result.lower_bound
-    if not exact_result.is_optimal:
+    base["_search_lower_bound"] = proven
+    if not is_optimal:
         # Time/node budget exhausted: report the interval, never an optimum.
         base["status"] = "BOUNDED"
         return base
 
     base["status"] = "EXACT"
-    base["chromatic_number"] = exact_result.chromatic_number
-    if published_slots is not None:
-        base["optimality_gap"] = published_slots - exact_result.chromatic_number
-        base["relative_optimality_gap"] = (
-            (published_slots - exact_result.chromatic_number) / exact_result.chromatic_number
-            if exact_result.chromatic_number
-            else 0.0
-        )
+    base["chromatic_number"] = optimum
+    if published is not None:
+        gap = len(set(published.values())) - optimum
+        base["optimality_gap"] = gap
+        base["relative_optimality_gap"] = gap / optimum if optimum else 0.0
     return base
 
 
@@ -446,6 +500,7 @@ def format_report(result: dict[str, Any]) -> str:
                 "",
                 "Exact Solver",
                 f"  Status: {exact['status']}",
+                f"  Backend: {exact['backend']}",
                 f"  Runtime: {f'{runtime:.4f} s' if runtime is not None else 'N/A'}",
                 f"  Nodes Explored: {shown(exact['nodes_explored'])}",
                 f"  Exact Optimum: {shown(exact['chromatic_number'])}",
@@ -539,9 +594,7 @@ def _violation_to_dict(violation: Any) -> dict[str, Any]:
     }
 
 
-def _build_parser():
-    import argparse
-
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vera-tdma",
         description="Generate and independently verify a VERA-TDMA schedule.",
@@ -566,7 +619,16 @@ def _build_parser():
         default=None,
         help=(
             "maximum nodes for exact solving "
-            f"(default: exact_solver.max_nodes, normally {DEFAULT_EXACT_MAX_NODES})"
+            f"(default: exact_solver.max_nodes, normally {DEFAULT_EXACT_MAX_NODES}, "
+            "or exact_solver.cpsat_max_nodes for cpsat)"
+        ),
+    )
+    parser.add_argument(
+        "--exact-backend",
+        choices=EXACT_BACKENDS,
+        help=(
+            "exact solver to use (default: exact_solver.backend, normally backtrack); "
+            "cpsat needs OR-Tools and falls back to backtrack without it"
         ),
     )
     return parser
@@ -585,9 +647,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    exact_max_nodes = (
-        args.exact_max_nodes if args.exact_max_nodes is not None else config.exact_solver.max_nodes
-    )
+    if args.exact_backend is not None:
+        config = dataclasses.replace(
+            config,
+            exact_solver=dataclasses.replace(
+                config.exact_solver, backend=args.exact_backend
+            ),
+        )
     run_exact = (args.exact or config.exact_solver.enabled) and not args.no_exact
     input_path = args.input if args.input else str(config.paths.input_nodes)
 
@@ -615,13 +681,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = build_result(
             nodes,
             run_exact=run_exact,
-            exact_max_nodes=exact_max_nodes,
+            exact_max_nodes=args.exact_max_nodes,
             config=config,
         )
     except (CoordinateLoadError, ValueError, ArithmeticError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     result["golden_self_tests"] = golden_summary
+    exact = result["exact_solver"]
+    if exact["backend"] != exact["requested_backend"]:
+        print(
+            "warning: OR-Tools is not installed, so the exact solver used backtrack "
+            "instead of cpsat (pip install 'vera-tdma[cpsat]')",
+            file=sys.stderr,
+        )
 
     published = result["publication"]["status"] != WITHHELD
     visible = _filter_output(result, config.output)

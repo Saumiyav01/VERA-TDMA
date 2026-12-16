@@ -290,7 +290,7 @@ def _cached_geometry(
     optimized schedule derives the geometry only once.
     """
     geometry = derive_geometry(positions, range_m, inclusive)
-    graph = nx.Graph()
+    graph: nx.Graph[int] = nx.Graph()
     graph.add_nodes_from(range(len(positions)))
     graph.add_edges_from(geometry.links)
     power = nx.power(graph, 2)

@@ -9,7 +9,7 @@ import networkx as nx
 from ..core.indexed_graph import ConflictModel, IndexedGraph, as_indexed
 
 
-def dsatur_color(conflict_graph: nx.Graph | IndexedGraph) -> tuple[dict[str, int], int]:
+def dsatur_color(conflict_graph: "nx.Graph[str] | IndexedGraph") -> tuple[dict[str, int], int]:
     """Color a conflict graph with deterministic DSATUR.
 
     Nodes are selected by descending saturation degree, descending graph
@@ -64,7 +64,7 @@ def dsatur_indexed(model: ConflictModel) -> list[int]:
 
 
 def validate_coloring(
-    conflict_graph: nx.Graph | IndexedGraph, colors: Mapping[str, Any]
+    conflict_graph: "nx.Graph[str] | IndexedGraph", colors: Mapping[str, Any]
 ) -> None:
     """Raise ValueError if a coloring is incomplete, invalid, or non-contiguous."""
     graph = as_indexed(conflict_graph)

@@ -32,7 +32,8 @@ the built-in defaults (identical to `config.yaml`) apply.
 The CLI honours: `network.communication_range_m` and `network.inclusive_range`
 (used by the graph, the optimizers and the verifier alike), the
 `scheduling.enable_*` switches and `scheduling.optimization_time_budget_seconds`,
-`exact_solver.enabled` / `timeout_seconds` / `max_nodes`,
+`exact_solver.enabled` / `timeout_seconds` / `max_nodes` / `backend` /
+`cpsat_max_nodes`,
 `validation.check_matrix_consistency`, `validation.run_golden_tests`,
 `validation.fail_on_verification_error` (exit status only; a schedule that fails
 verification is never published), the `output.include_*` switches, and
@@ -111,6 +112,13 @@ status is `BOUNDED` and the report gives the proven interval
 limit the status is `BOUNDED/SKIPPED`. Every report also shows a proven lower
 bound (closed-neighborhood and clique bounds) and the resulting lower-bound gap,
 which is explicitly not an exact optimality gap.
+
+`--exact-backend cpsat` (or `exact_solver.backend: cpsat`) proves optima on much
+larger networks with OR-Tools CP-SAT, up to `exact_solver.cpsat_max_nodes` nodes.
+Install it with `pip install "vera-tdma[cpsat]"`; without it the run warns and
+uses `backtrack`. With `scheduling.deterministic` it runs one worker with a fixed
+seed, so results repeat on the same OR-Tools build unless the time limit is hit.
+Either backend only measures the published schedule and never changes it.
 
 ### Self-tests
 

@@ -7,7 +7,7 @@ import networkx as nx
 from .ordering import natural_sort_key
 
 
-def build_conflict_graph(communication_graph: nx.Graph) -> nx.Graph:
+def build_conflict_graph(communication_graph: "nx.Graph[str]") -> "nx.Graph[str]":
     """Build the square of an undirected communication graph.
 
     Conflict edges record whether the relationship is direct, two-hop, or both.
@@ -18,7 +18,7 @@ def build_conflict_graph(communication_graph: nx.Graph) -> nx.Graph:
         raise ValueError("communication_graph must be an undirected simple graph")
 
     ordered_nodes = sorted(communication_graph.nodes, key=natural_sort_key)
-    conflict_graph = nx.Graph()
+    conflict_graph: nx.Graph[str] = nx.Graph()
     conflict_graph.graph.update(communication_graph.graph)
     conflict_graph.add_nodes_from(
         (node, dict(communication_graph.nodes[node])) for node in ordered_nodes
@@ -35,7 +35,7 @@ def build_conflict_graph(communication_graph: nx.Graph) -> nx.Graph:
                 conflict_type = "direct"
             else:
                 conflict_type = "two_hop"
-            edge_attributes = {"conflict_type": conflict_type}
+            edge_attributes: dict[str, str | tuple[str, ...]] = {"conflict_type": conflict_type}
             if witnesses:
                 edge_attributes["witnesses"] = tuple(witnesses)
             conflict_graph.add_edge(first, second, **edge_attributes)

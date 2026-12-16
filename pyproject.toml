@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vera-tdma"
-version = "0.1.0"
+version = "0.2.0"
 description = "Centralized, independently verified TDMA schedule planner"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "hypothesis", "ruff", "mypy", "types-PyYAML", "pre-commit"]
+dev = ["pytest", "hypothesis", "ruff", "mypy", "types-PyYAML", "types-networkx", "pre-commit"]
 fast = ["numpy", "scipy"]
 cpsat = ["ortools"]
 
@@ -23,6 +23,14 @@ vera-tdma = "vera_tdma.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.mypy]
+strict = true
+
+# Optional extras; the package must type-check without them.
+[[tool.mypy.overrides]]
+module = ["scipy.*", "ortools.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

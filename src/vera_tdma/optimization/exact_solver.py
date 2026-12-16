@@ -45,7 +45,7 @@ class ExactSolverResult:
 
 
 def solve_exact(
-    conflict_graph: nx.Graph,
+    conflict_graph: "nx.Graph[str]",
     *,
     time_limit_seconds: float | None = None,
     max_search_nodes: int | None = None,
@@ -184,7 +184,7 @@ def solve_exact(
     )
 
 
-def _validate_graph(conflict_graph: nx.Graph) -> None:
+def _validate_graph(conflict_graph: "nx.Graph[str]") -> None:
     if not isinstance(conflict_graph, nx.Graph):
         raise TypeError("conflict_graph must be a NetworkX graph")
     if conflict_graph.is_directed() or conflict_graph.is_multigraph():
@@ -196,7 +196,7 @@ def _validate_graph(conflict_graph: nx.Graph) -> None:
 
 
 def _greedy_coloring(
-    conflict_graph: nx.Graph,
+    conflict_graph: "nx.Graph[str]",
     search_order: list[str],
 ) -> dict[str, int]:
     coloring: dict[str, int] = {}
@@ -214,7 +214,7 @@ def _greedy_coloring(
 
 
 def _remaining_nodes_have_available_colors(
-    conflict_graph: nx.Graph,
+    conflict_graph: "nx.Graph[str]",
     remaining: list[str],
     assigned: dict[str, int],
     color_limit: int,
@@ -242,7 +242,7 @@ def _normalize(coloring: dict[str, int]) -> dict[str, int]:
 
 
 def _validate_solution(
-    conflict_graph: nx.Graph,
+    conflict_graph: "nx.Graph[str]",
     coloring: dict[str, int],
     chromatic_number: int,
 ) -> None:

@@ -5,8 +5,18 @@ The verifier implements the same rule separately, in integer arithmetic (see
 """
 
 import math
+from collections.abc import Iterator, Sequence
+from typing import Any
 
 from ..core.node import Node, exact_value
+
+cKDTree: Any = None
+try:
+    import scipy.spatial
+
+    cKDTree = scipy.spatial.cKDTree
+except ImportError:
+    pass  # candidate_pairs scans all pairs instead
 
 
 def within_range(
@@ -31,15 +41,28 @@ def within_range(
     return distance_squared <= limit * limit if inclusive else distance_squared < limit * limit
 
 
-def is_candidate(first: Node, second: Node, communication_range_m: float) -> bool:
-    """Cheaply rule out pairs that are certainly out of range.
+def candidate_pairs(
+    nodes: Sequence[Node], communication_range_m: float
+) -> Iterator[tuple[int, int]]:
+    """Yield index pairs ``i < j`` that might be in range, in ascending order.
 
-    This never decides a link: ``True`` only means ``within_range`` must be
-    asked. The slack exceeds the worst-case float error of the distance (a few
-    units of 2**-53 relative to the coordinates), so no in-range pair is lost,
-    whatever the size of the coordinates.
+    This never decides a link: every pair it leaves out is certainly out of
+    range, and ``within_range`` must be asked about the others. The search
+    radius is ``R * (1 + 1e-6)`` plus an allowance for the rounding of large
+    coordinates, which together exceed the worst-case float error.
+
+    A KD-tree is used when SciPy is installed (the ``fast`` extra); otherwise
+    all pairs are scanned. Both give the same links.
     """
-    magnitude = abs(first.x_m) + abs(second.x_m) + abs(first.y_m) + abs(second.y_m)
-    slack = 1e-6 * communication_range_m + 1e-15 * magnitude
-    distance = math.hypot(first.x_m - second.x_m, first.y_m - second.y_m)
-    return not distance > communication_range_m + slack
+    largest = max((max(abs(node.x_m), abs(node.y_m)) for node in nodes), default=0.0)
+    radius = communication_range_m * (1 + 1e-6) + 1e-14 * largest
+    # The tree squares distances, so extreme values are left to the scan.
+    if cKDTree is not None and radius > 1e-100 and max(largest, radius) < 1e100:
+        tree = cKDTree([(node.x_m, node.y_m) for node in nodes])
+        yield from sorted(tree.query_pairs(radius))
+        return
+    for i, first in enumerate(nodes):
+        for j in range(i + 1, len(nodes)):
+            distance = math.hypot(first.x_m - nodes[j].x_m, first.y_m - nodes[j].y_m)
+            if not distance > radius:
+                yield i, j

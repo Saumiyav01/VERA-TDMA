@@ -1,5 +1,6 @@
 """Mutation tests: deliberately corrupted schedules must be rejected."""
 
+import itertools
 import unittest
 from unittest.mock import patch
 
@@ -116,7 +117,10 @@ class SchedulerMutationTests(unittest.TestCase):
         def too_generous(first, second, range_m, inclusive=True):
             return within_range(first, second, range_m * 2, inclusive)
 
-        with patch("vera_tdma.communication_graph.is_candidate", return_value=True):
+        def every_pair(nodes, _range_m):
+            return itertools.combinations(range(len(nodes)), 2)
+
+        with patch("vera_tdma.communication_graph.candidate_pairs", new=every_pair):
             message, result = self.assert_rejected(
                 "vera_tdma.communication_graph.within_range", too_generous
             )
@@ -126,7 +130,7 @@ class SchedulerMutationTests(unittest.TestCase):
 
     def test_broken_candidate_filter_is_rejected(self):
         self.assert_rejected(
-            "vera_tdma.communication_graph.is_candidate", lambda *_args: False
+            "vera_tdma.communication_graph.candidate_pairs", lambda *_args: iter(())
         )
 
     def test_broken_distance_two_expansion_is_rejected(self):

@@ -19,6 +19,8 @@ exact_solver:
   enabled: true
   timeout_seconds: 10.0
   max_nodes: 16
+  backend: "backtrack"      # or "cpsat" (pip install "vera-tdma[cpsat]")
+  cpsat_max_nodes: 1000     # node limit when the backend is "cpsat"
 
 validation:
   independent_verification: true

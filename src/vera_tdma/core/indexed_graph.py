@@ -78,7 +78,7 @@ class IndexedGraph:
         return dict(zip(self.ids.ids, colors, strict=True))
 
 
-def as_indexed(conflict_graph: "nx.Graph | IndexedGraph") -> IndexedGraph:
+def as_indexed(conflict_graph: "nx.Graph[str] | IndexedGraph") -> IndexedGraph:
     """Accept either representation; only IDs and edges are read from NetworkX."""
     if isinstance(conflict_graph, IndexedGraph):
         return conflict_graph

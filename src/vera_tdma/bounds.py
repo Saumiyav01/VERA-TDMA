@@ -15,7 +15,7 @@ from .core.indexed_graph import IndexedGraph, as_indexed
 _MAX_CLIQUE_SEEDS = 32
 
 
-def closed_neighborhood_lower_bound(communication_graph: nx.Graph) -> int:
+def closed_neighborhood_lower_bound(communication_graph: "nx.Graph[str]") -> int:
     """Return ``max(deg_G(v) + 1)``; zero for an empty graph."""
     if communication_graph.number_of_nodes() == 0:
         return 0
@@ -23,7 +23,7 @@ def closed_neighborhood_lower_bound(communication_graph: nx.Graph) -> int:
 
 
 def greedy_clique(
-    conflict_graph: nx.Graph | IndexedGraph,
+    conflict_graph: "nx.Graph[str] | IndexedGraph",
 ) -> tuple[tuple[str, ...], int]:
     """Deterministically grow cliques and return the best one with a step count.
 
@@ -49,14 +49,14 @@ def greedy_clique(
     return tuple(graph.ids.id_of(v) for v in best), steps
 
 
-def clique_lower_bound(conflict_graph: nx.Graph | IndexedGraph) -> int:
+def clique_lower_bound(conflict_graph: "nx.Graph[str] | IndexedGraph") -> int:
     """Return the size of a greedily found clique of the conflict graph."""
     return len(greedy_clique(conflict_graph)[0])
 
 
 def frame_length_lower_bound(
-    conflict_graph: nx.Graph | IndexedGraph,
-    communication_graph: nx.Graph | None = None,
+    conflict_graph: "nx.Graph[str] | IndexedGraph",
+    communication_graph: "nx.Graph[str] | None" = None,
 ) -> int:
     """Return the strongest available proven lower bound on the frame length."""
     bound = clique_lower_bound(conflict_graph)

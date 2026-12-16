@@ -37,7 +37,7 @@ class IndexedElimination:
 
 
 def eliminate_classes(
-    conflict_graph: nx.Graph | IndexedGraph,
+    conflict_graph: "nx.Graph[str] | IndexedGraph",
     coloring: Mapping[str, int],
     *,
     deadline: float | None = None,

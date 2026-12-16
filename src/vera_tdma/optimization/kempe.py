@@ -35,7 +35,7 @@ class KempeRefinementResult:
 
 
 def kempe_refine(
-    conflict_graph: nx.Graph | IndexedGraph,
+    conflict_graph: "nx.Graph[str] | IndexedGraph",
     coloring: Mapping[str, int],
     *,
     deadline: float | None = None,

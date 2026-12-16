@@ -7,7 +7,7 @@ import networkx as nx
 
 from .coordinates import Node
 from .ordering import natural_sort_key
-from .tdma.geometry import is_candidate, within_range
+from .tdma.geometry import candidate_pairs, within_range
 
 COMMUNICATION_RANGE_M = 500.0
 
@@ -16,7 +16,7 @@ def build_communication_graph(
     nodes: Iterable[Node],
     communication_range_m: float = COMMUNICATION_RANGE_M,
     inclusive: bool = True,
-) -> nx.Graph:
+) -> "nx.Graph[str]":
     """Build an undirected graph using inclusive Euclidean range in meters.
 
     Pass ``inclusive=False`` to treat a distance of exactly the range as out of
@@ -42,7 +42,7 @@ def build_communication_graph(
         if not math.isfinite(node.x_m) or not math.isfinite(node.y_m):
             raise ValueError(f"coordinates for node {node.node_id!r} must be finite")
 
-    graph = nx.Graph()
+    graph: nx.Graph[str] = nx.Graph()
     graph.graph["communication_range_m"] = float(communication_range_m)
     graph.graph["inclusive_range"] = bool(inclusive)
     for node in ordered_nodes:
@@ -55,16 +55,14 @@ def build_communication_graph(
             coordinates_m=node.coordinates_m,
         )
 
-    for index, first in enumerate(ordered_nodes):
-        for second in ordered_nodes[index + 1 :]:
-            if is_candidate(first, second, communication_range_m) and within_range(
-                first, second, communication_range_m, inclusive
-            ):
-                dx = first.x_m - second.x_m
-                dy = first.y_m - second.y_m
-                graph.add_edge(
-                    first.node_id,
-                    second.node_id,
-                    distance_m=math.sqrt(dx * dx + dy * dy),
-                )
+    for i, j in candidate_pairs(ordered_nodes, communication_range_m):
+        first, second = ordered_nodes[i], ordered_nodes[j]
+        if within_range(first, second, communication_range_m, inclusive):
+            dx = first.x_m - second.x_m
+            dy = first.y_m - second.y_m
+            graph.add_edge(
+                first.node_id,
+                second.node_id,
+                distance_m=math.sqrt(dx * dx + dy * dy),
+            )
     return graph

@@ -8,6 +8,8 @@ from typing import Any
 
 import yaml
 
+EXACT_BACKENDS = ("backtrack", "cpsat")
+
 
 class ConfigError(ValueError):
     """Raised when configuration is malformed or contains invalid values."""
@@ -43,6 +45,8 @@ class ExactSolverConfig:
     enabled: bool = True
     timeout_seconds: float = 10.0
     max_nodes: int = 16
+    backend: str = "backtrack"  # or "cpsat", which needs OR-Tools
+    cpsat_max_nodes: int = 1000  # takes the place of max_nodes for "cpsat"
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,13 @@ class AppConfig:
             raise ConfigError("exact_solver.timeout_seconds must be greater than zero")
         if type(self.exact_solver.max_nodes) is not int or self.exact_solver.max_nodes <= 0:
             raise ConfigError("exact_solver.max_nodes must be a positive integer")
+        cpsat_max_nodes = self.exact_solver.cpsat_max_nodes
+        if type(cpsat_max_nodes) is not int or cpsat_max_nodes <= 0:
+            raise ConfigError("exact_solver.cpsat_max_nodes must be a positive integer")
+        if self.exact_solver.backend not in EXACT_BACKENDS:
+            raise ConfigError(
+                f"exact_solver.backend must be one of: {', '.join(EXACT_BACKENDS)}"
+            )
         for item in fields(self.paths):
             value = getattr(self.paths, item.name)
             if not isinstance(value, Path) or not str(value).strip():

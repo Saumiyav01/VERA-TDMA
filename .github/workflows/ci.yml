@@ -37,8 +37,6 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pytest -q
 
-      # Advisory until T1.12 makes `mypy --strict` blocking.
-      - name: Mypy (non-blocking)
+      - name: Mypy
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        continue-on-error: true
-        run: mypy src
+        run: mypy --strict src

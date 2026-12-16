@@ -20,7 +20,7 @@ from vera_tdma.core.manifest import (
 NODES = [Node("A", 0, 0), Node("B", 100.5, 0)]
 
 # NODES with the default config, commit 000..., version 0.1.0.
-PINNED = "d221f2429226981c47f651c8097353833b4bdd68dc176c32cf4f0d6f0c8f3f1c"
+PINNED = "9b299a985423f00a2398a00259476bae49e43bbfcf3004b35334279e29e6488e"
 
 
 def manifest_hash(nodes=NODES, **sections):
