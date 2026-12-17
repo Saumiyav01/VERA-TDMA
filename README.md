@@ -2,44 +2,156 @@
 
 [![CI](https://github.com/Saumiyav01/VERA-TDMA/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saumiyav01/VERA-TDMA/actions/workflows/ci.yml)
 
-A centralized radio planner that publishes a plan only after an independent
-verifier has approved it. It has two parts:
+Two offline planners for wireless networks, written in Python:
 
-| Part | What it does | Status |
+- **TDMA** gives every node of a static network a slot number, so that nodes up to
+  two hops apart never share one, and tries to use few slots.
+- **RRM** (radio resource management) chooses channel, width and power mode for the
+  radios of Wi-Fi 7 access points at 2.4, 5 and 6 GHz.
+
+Both check their result with a separate verifier before they write it. A plan that
+fails the check is replaced by a simpler plan that passes, or not written at all.
+
+## Status
+
+| Module | Version | State |
 | --- | --- | --- |
-| **TDMA** | Gives every node of a static network a time slot, with no conflicts within two hops and as few slots as possible | Released in v0.2.0, with a command line |
-| **RRM** (radio resource management) | Plans channel, width and power mode for Wi-Fi 7 access points at 2.4, 5 and 6 GHz | Released in v0.4.0, with a command line (`rrm`) |
+| TDMA planner, `vera-tdma` | since 0.2.0 | Released |
+| RRM planner, `vera-tdma rrm` | since 0.3.0, tri-band since 0.4.0 | Released; read the [limitations](#known-limitations) first |
+| HTML report, `--html-report` | since 0.4.0 | Released |
+| Wi-Fi 8 (802.11bn) coordination proposals | since 0.4.0 | Prototype |
+| EMANE integration | – | Not implemented |
 
-What RRM has today: the data model, US channel rules, the interference engine,
-the independent plan verifier, the cost function, the solvers, the publication
-gate, the `rrm` command, joint planning of tri-band access points, an HTML report,
-synthetic test sites, and a prototype of Wi-Fi 8 (802.11bn) coordination proposals.
-EMANE integration is not implemented. The full
-design is in
-[docs/VERA_RRM_PROPOSAL_v2.md](docs/VERA_RRM_PROPOSAL_v2.md).
+Current version: 0.4.1. Tests: 669 passed, 395 subtests passed on 2026-12-17, with
+the code of this version (`e317771` plus the changes of the invariant audit). CI runs on Linux and Windows with
+Python 3.10 to 3.13. [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what is
+verified, by which test, and what the time budgets do not cover.
 
-Shared principles:
+## Install and run
 
-- **Exact decisions.** Coordinates are decimals and powers are whole quarter-dBm,
-  so no threshold depends on floating-point rounding.
-- **Fail closed.** A plan that cannot be verified is not published.
-- **Reproducible.** The same input gives the same result and the same SHA-256
-  hashes on Linux and Windows.
-- **Honest numbers.** A result is called optimal only when that is proven;
-  otherwise the gap to a proven bound is reported.
+Python 3.10 or newer. For the TDMA planner, and for RRM without CP-SAT:
 
-## Quick start
-
-Python 3.10 or newer:
-
-```powershell
-python -m pip install -e ".[dev,fast,cpsat]"
+```
+python -m pip install -e .
 python -m vera_tdma --input data/sample_16_nodes_grid.json
 ```
 
-Only NetworkX and PyYAML are required. The extras are optional: `fast` (NumPy and
-SciPy) speeds up neighbor search, `cpsat` (OR-Tools) adds the CP-SAT solver, and
-`dev` has the test tools.
+This installs two dependencies, NetworkX and PyYAML. For the optional solvers, the
+tests and the benchmarks:
+
+```
+python -m pip install -e ".[dev,fast,cpsat]"
+```
+
+| Extra | Adds |
+| --- | --- |
+| `fast` | NumPy and SciPy, for a faster neighbor search with the same result |
+| `cpsat` | OR-Tools, for the CP-SAT solvers |
+| `dev` | pytest, Hypothesis, Ruff, mypy, pre-commit |
+
+## Scope
+
+**In scope:** computing a plan from a file, on a controller or workstation (x86, Linux
+or Windows), not on an access point. RRM runs on tri-band sites with 80 to 100 access
+points used 132 to 203 MiB of memory at their peak. Time and memory were measured on
+Windows only.
+
+**Out of scope:**
+
+- **Slot timing.** TDMA assigns slot numbers, which is graph coloring. Slot length,
+  frame timing, guard intervals, clock synchronization and drift belong to the MAC
+  layer.
+- **Configuring radios.** RRM writes a plan to a file. Nothing is sent to access
+  points through `iw`, `nl80211`, `hostapd` or a vendor interface.
+- **Moving nodes.** Positions are fixed for a run.
+
+## Pipeline
+
+```
+coordinates -> communication_graph -> conflict_graph -> dsatur -> optimization -> verification -> cli
+ JSON / CSV     nodes in range         one or two        first     fewer slots     rebuilt from    publish
+                (500 m by default)     hops apart        schedule  if possible     coordinates     or withhold
+```
+
+RRM has the same last two steps, with a site file as input and a channel solver in
+the middle. The inputs and outputs of each stage are in
+[docs/VERIFICATION.md](docs/VERIFICATION.md#pipeline).
+
+## Reproducibility
+
+- **Same result on Linux and Windows:** graph construction, DSATUR, class elimination,
+  Kempe refinement without a time budget (the default), the RRM greedy stage, and a
+  tabu search that ends by itself.
+- **May differ between runs:** any search that the clock ends. RRM reports it as
+  `BUDGET_STOP`, the TDMA report as `Time Budget Exhausted`. How far the search got
+  depends on the speed and load of the machine.
+- **CP-SAT:** with one worker and a fixed seed, results repeat on the same OR-Tools
+  version and platform unless the clock ends the search. `pyproject.toml` does not pin
+  an OR-Tools version, so pin one yourself if you need this.
+
+Coordinates are read as decimals and powers are whole quarter-dBm, so range and
+threshold decisions do not depend on floating-point rounding.
+
+## Measured performance
+
+Measured on 2026-12-17 on an i5-12450H laptop with 16 GB RAM, Windows 11 and Python
+3.12.5, **on battery power**, with the code the logs call `e317771-dirty`. Ranges are
+minimum to maximum. The raw rows are in [benchmarks/log.csv](benchmarks/log.csv) and
+[benchmarks/log_rrm.csv](benchmarks/log_rrm.csv), and the conditions and per-seed
+results in [docs/VERIFICATION.md](docs/VERIFICATION.md#measurements).
+
+### TDMA
+
+Random dense networks, seeds 0 to 2, three runs each. Times in seconds.
+
+| N | Conflict graph | Kempe | Verifier | Total | Slots above the lower bound |
+| ---: | --- | --- | --- | --- | --- |
+| 100 | 0.014–0.028 | 0.000–0.016 | 0.019–0.027 | 0.07–0.31 | 1, 0, 0 |
+| 250 | 0.053–0.081 | 0.001 | 0.058–0.109 | 0.22–0.33 | 0, 0, 0 |
+| 500 | 0.156–0.265 | 0.001–0.153 | 0.147–0.289 | 0.48–0.86 | 1, 0, 0 |
+| 1000 | 0.500–0.777 | 0.003–0.471 | 0.346–0.570 | 1.17–1.76 | 0, 1, 0 |
+
+Kempe refinement stops at once when the schedule already meets the lower bound. At
+N = 1000 it took 0.003 s in that case, and 0.38 to 0.47 s for the one seed that was a
+slot above it.
+
+### RRM
+
+Three tri-band sites: offices with 80 and 100 access points and an auditorium with 80
+(240 to 300 radios), three runs each. "Solver" excludes loading OR-Tools, which took
+0.5 to 1.4 s; "Total" includes it.
+
+| Solver | Budget | Solver, s | Verifier, s | Total, s | Peak memory, MiB |
+| --- | --- | --- | --- | --- | --- |
+| greedy | none | 1.45–3.63 | 0.41–1.02 | 2.04–5.19 | 132–153 |
+| tabu | 2 s (default) | 2.00–3.78 | 0.40–1.15 | 2.56–5.43 | 132–153 |
+| cpsat | 2 s (default) | 2.08–3.56 | 0.37–1.14 | 3.41–6.58 | 171–198 |
+| cpsat | 10 s | 10.00–10.80 | 0.28–1.10 | 10.96–13.13 | 181–203 |
+
+**The default budget of 2 s is too short for sites of this size.** The greedy stage
+always runs to the end, whatever the budget. In 14 of the 18 tabu and CP-SAT runs with
+2 s it used up the budget, and the result was the greedy plan. CP-SAT with 10 s lowered
+the cost by 30 to 41 % compared with greedy. Set `--budget-seconds 10` or more.
+
+## Checking it yourself
+
+```
+pytest tests/test_invariants.py
+python benchmarks/scale.py --sizes 100 250 500 1000 --seed 0 1 2
+python benchmarks/scale_rrm.py
+python benchmarks/scale_rrm.py --solvers cpsat --budget-seconds 10
+```
+
+The benchmarks append to the two log files. CI requires all of these to pass:
+
+```
+ruff check .
+mypy --strict src
+pytest -q
+```
+
+`python experiments/run_benchmarks.py --seeds 5 --sizes 16 30 60` compares TDMA
+results on several network families and writes to `experiments/results/`.
 
 ## Repository layout
 
@@ -51,26 +163,9 @@ SciPy) speeds up neighbor search, `cpsat` (OR-Tools) adds the CP-SAT solver, and
 | `src/vera_tdma/verify/` | The independent TDMA and RRM verifiers; a test forbids them to import solver code |
 | `src/vera_tdma/rrm/` | RRM data model, channel tables (`data/`), interference engine, cost function and solvers |
 | `src/vera_tdma/io/` | Loaders for coordinates, RSSI matrices and site files |
-| `benchmarks/` | Scaling benchmark with its log, RRM site generators, the RRM demo, and the derivation of the interference ramp |
+| `benchmarks/` | TDMA and RRM benchmarks with their logs, RRM site generators, the RRM demo, and the derivation of the interference ramp |
 | `experiments/` | TDMA topology families and the frozen-baseline generator |
-| `docs/` | Design proposal and decision records |
-
-## Development
-
-CI runs these on Linux and Windows with Python 3.10 to 3.13, and all must pass:
-
-```powershell
-ruff check .
-mypy --strict src
-pytest -q
-```
-
-Benchmarks:
-
-```powershell
-python benchmarks/scale.py --sizes 100 250 500 1000   # stage timings, appended to benchmarks/log.csv
-python experiments/run_benchmarks.py --seeds 5 --sizes 16 30 60   # writes experiments/results/
-```
+| `docs/` | [Verification and measurements](docs/VERIFICATION.md), [design proposal](docs/VERA_RRM_PROPOSAL_v2.md) and decision records |
 
 # TDMA planner
 
@@ -198,6 +293,26 @@ success lines are printed only after the independent verifier returns valid.
 
 # RRM planner
 
+## Known limitations
+
+> Do not use the default settings for a real deployment.
+>
+> - **Interference ramp:** the cost of signals below the detection threshold comes from
+>   an analytic 802.11ax model. It has not been compared with RF measurements.
+> - **Chassis isolation:** the default table holds synthetic values, not those of a
+>   product. Supply your own with `--isolation`.
+> - **Cost weights:** the defaults are placeholders.
+> - **CP-SAT:** whole sites are solved, with a possible proof of optimality, only up to
+>   25 radios counted over all bands. On larger sites CP-SAT improves parts of the plan
+>   and proves nothing about the whole.
+> - **Verifier:** it shares the channel tables and the interference model with the
+>   solvers, so it cannot find an error in those.
+> - **Rules:** only the US channel tables exist. A passed check is not a certification.
+> - **EMANE:** not implemented; no plan has been tested in a network emulator.
+> - **Radios:** plans are not pushed to access points (`iw`, `nl80211`, `hostapd`).
+
+## Usage
+
 The `rrm` command plans the channel, width and power mode of every radio of a site:
 
 ```
@@ -210,7 +325,7 @@ python -m vera_tdma rrm --site site.json --solver tabu --output plan.json
 | `--rssi` | Neighbor reports, JSON or CSV; they replace all reports in the site file |
 | `--isolation` | Chassis isolation: a packaged SKU, or the path of a YAML file like `isolation_default.yaml` |
 | `--solver` | `greedy`, `tabu` (default), or `cpsat`: the tabu search, then CP-SAT |
-| `--budget-seconds` | Time for the solver (default 2.0). Loading OR-Tools and verifying come on top |
+| `--budget-seconds` | Time for the solver (default 2.0, [too short for large sites](#measured-performance)). The greedy stage always completes; loading OR-Tools and verifying come on top |
 | `--now` | Time at which radar and AFC rules apply, ISO 8601 with a time zone (default: the current time) |
 | `--output` | Write the plan as JSON, only if one is published |
 | `--html-report` | Write the plan as one self-contained HTML page, only if one is published |
@@ -270,7 +385,7 @@ plans four synthetic sites, prints their metrics and writes an HTML report for e
 | `vera_tdma.rrm.interference` | The airtime each radio can cost another, from measured RSSI or path loss |
 | `vera_tdma.rrm.objective` | The integer cost the solvers minimize; never below the verifier's exact cost |
 | `vera_tdma.rrm.solvers.heuristic` | `solve_heuristic`: greedy construction, then tabu search |
-| `vera_tdma.rrm.solvers.cpsat_rrm` | `solve_rrm`: the heuristic, then CP-SAT on the whole site (up to 25 radios) or on neighborhoods |
+| `vera_tdma.rrm.solvers.cpsat_rrm` | `solve_rrm`: the heuristic, then CP-SAT on the whole site (up to 25 radios over all bands) or on neighborhoods |
 | `vera_tdma.rrm.wifi8_coordination` | `plan_coordination`: Co-SR pairs and Co-TDMA groups for a finished plan |
 | `vera_tdma.io.html_report` | `render_rrm_html_report`: one self-contained page; refuses a plan that does not verify |
 | `vera_tdma.core.gate` | `evaluate_rrm_publication`: solve, verify, and decide what may be published |
@@ -312,9 +427,6 @@ a model of 802.11ax deferral and rate selection. The manifest records it as
 `ramp_calibrated: true` with the basis "analytic 802.11ax deferral and MCS model,
 not measured": it has not been compared with chipset data or a packet simulation.
 `--sensitivity` shows how far each assumption moves the curve.
-
-The default cost weights are still placeholders, and the default chassis isolation
-table holds synthetic values. Do not use either for a real deployment.
 
 ### RSSI files
 

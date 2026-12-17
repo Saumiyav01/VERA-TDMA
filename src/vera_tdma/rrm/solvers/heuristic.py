@@ -91,6 +91,10 @@ def search(problem: RrmProblem, deadline: float | None, seed: int) -> SearchResu
     return _tabu_search(state, deadline, random.Random(seed), greedy_cost)
 
 
+class _OutOfTime(Exception):
+    """Internal signal that the deadline has passed."""
+
+
 class _State:
     """A plan with the cost of every possible move, updated per neighbor."""
 
@@ -104,6 +108,16 @@ class _State:
         self.cost = 0
         self.losses = [0] * len(problem.ids)  # kept only under a loss limit
         self.excess = 0  # airtime lost beyond that limit, over all radios
+        self.deadline: float | None = None  # set by the tabu search
+
+    def check_time(self) -> None:
+        """Raise ``_OutOfTime`` past the deadline.
+
+        Called between the candidates of one move as well, because evaluating them
+        all can take long. The state may then be halfway through a restart.
+        """
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise _OutOfTime
 
     def assign(self, v: int, option: int) -> None:
         """Move ``v`` to ``option``, or place it if it has none."""
@@ -129,6 +143,7 @@ class _State:
     def restore(self, plan: list[int]) -> None:
         for v, option in enumerate(plan):
             if self.plan[v] != option:
+                self.check_time()
                 self.assign(v, option)
 
     def losses_after(self, v: int, option: int) -> list[int]:
@@ -173,19 +188,21 @@ def _greedy(problem: RrmProblem) -> _State:
         for v in range(len(problem.ids))
     ]
     waiting = set(range(len(problem.ids)))
+    options: dict[int, list[int]] = {}
+    urgency: dict[int, tuple[int, int, int]] = {}
+    # Placing a radio changes the options of its chassis and the costs of its neighbors.
+    new_options, new_costs = set(waiting), set(waiting)
     while waiting:
-        options = {v: _placeable(state, v) for v in waiting}
-        stuck = [problem.ids[v] for v in sorted(waiting) if not options[v]]
-        if stuck:
-            raise RrmSolverError(
-                f"no option of radio {stuck[0]!r} satisfies the chassis isolation rules"
-            )
-
-        def urgency(v: int, options: dict[int, list[int]] = options) -> tuple[int, int, int]:
-            costs = sorted(state.marginal[v][o] for o in options[v])[:2]
-            return costs[-1] - costs[0], degree[v], -v
-
-        v = max(waiting, key=urgency)
+        for v in sorted(new_options & waiting):
+            options[v] = _placeable(state, v)
+            if not options[v]:
+                raise RrmSolverError(
+                    f"no option of radio {problem.ids[v]!r} satisfies the chassis isolation rules"
+                )
+        for v in (new_options | new_costs) & waiting:
+            costs = sorted([state.marginal[v][o] for o in options[v]])[:2]
+            urgency[v] = costs[-1] - costs[0], degree[v], -v
+        v = max(waiting, key=urgency.__getitem__)
         ranked = sorted(options[v], key=lambda o: (state.marginal[v][o], o))
         if problem.limit is not None:
             # Take the cheapest option within the limit, or else the least excess.
@@ -196,6 +213,7 @@ def _greedy(problem: RrmProblem) -> _State:
         else:
             state.assign(v, ranked[0])
         waiting.remove(v)
+        new_options, new_costs = set(problem.partners[v]), set(problem.neighbors[v])
     return state
 
 
@@ -223,32 +241,34 @@ def _tabu_search(
     iteration = last_gain = restarts = 0
     budget_stop = False
     descending = True
-    while restarts < _RESTARTS:
-        if deadline is not None and time.monotonic() >= deadline:
-            budget_stop = True
-            break
-        iteration += 1
-        before = state.cost
-        # Trades are slow to search, so only look for one on reaching the bottom.
-        moves = _next_moves(
-            state,
-            tabu_until,
-            iteration,
-            None if best_rank[0] else best_rank[1],
-            swaps=descending,
-        )
-        for v, option in moves:
-            tabu_until[v][state.plan[v]] = iteration + _TENURE + rng.randrange(_TENURE)
-            state.assign(v, option)
-        descending = state.cost < before
-        if (state.excess, state.cost) < best_rank:
-            best, best_rank = list(state.plan), (state.excess, state.cost)
-            last_gain, restarts = iteration, 0
-        elif not moves or iteration - last_gain >= _STALL:
-            restarts += 1
-            last_gain = iteration
-            _kick(state, best, rng)
-            descending = True
+    state.deadline = deadline
+    try:
+        while restarts < _RESTARTS:
+            state.check_time()
+            iteration += 1
+            before = state.cost
+            # Trades are slow to search, so only look for one on reaching the bottom.
+            moves = _next_moves(
+                state,
+                tabu_until,
+                iteration,
+                None if best_rank[0] else best_rank[1],
+                swaps=descending,
+            )
+            for v, option in moves:
+                tabu_until[v][state.plan[v]] = iteration + _TENURE + rng.randrange(_TENURE)
+                state.assign(v, option)
+            descending = state.cost < before
+            if (state.excess, state.cost) < best_rank:
+                best, best_rank = list(state.plan), (state.excess, state.cost)
+                last_gain, restarts = iteration, 0
+            elif not moves or iteration - last_gain >= _STALL:
+                restarts += 1
+                last_gain = iteration
+                _kick(state, best, rng)
+                descending = True
+    except _OutOfTime:
+        budget_stop = True  # ``best`` is always a complete plan
     if best_rank[0] > 0:
         raise RrmSolverError(f"found no plan in which every radio loses at most {problem.limit}")
     return SearchResult(best, best_rank[1], greedy_cost, iteration, budget_stop)
@@ -264,6 +284,7 @@ def _kick(state: _State, best: list[int], rng: random.Random) -> None:
     center = rng.randrange(len(state.plan))
     nearby = [center, *state.problem.neighbors[center]]
     for _ in range(_KICKED):
+        state.check_time()
         v = nearby[rng.randrange(len(nearby))]
         free = [o for o, blocked in enumerate(state.blocked[v]) if not blocked]
         state.assign(v, free[rng.randrange(len(free))])
@@ -285,6 +306,7 @@ def _next_moves(
     best_delta: int | None = None
     best_move = (-1, -1)
     for v, costs in enumerate(state.marginal):
+        state.check_time()
         current = state.plan[v]
         base, tabu, blocked = costs[current], tabu_until[v], state.blocked[v]
         ceiling = None if best_delta is None else best_delta + base
@@ -318,6 +340,7 @@ def _best_swap(
     best: tuple[int, int, int] | None = None
     for v in _costliest(state):
         for u in state.problem.neighbors[v]:
+            state.check_time()
             trade = _trade(state, v, u)
             if trade is None:
                 continue
@@ -347,6 +370,7 @@ def _best_chassis_move(
     for v in _costliest(state):
         costs, tabu = state.marginal[v], tabu_until[v]
         for u in problem.partners[v]:
+            state.check_time()
             in_the_way = problem.forbidden(v, u, plan[u])
             # What v may take once u moves; of options that restrict u alike, the cheapest.
             cheapest: dict[frozenset[int], int] = {}
@@ -422,12 +446,17 @@ def _next_limited_move(
     ranked = sorted(_allowed_moves(state, tabu_until, iteration, best_cost))
     if state.excess == 0:
         for _, v, option in ranked:
+            state.check_time()
             if state.excess_after(v, option) == 0:
                 return [(v, option)]
         return []
     if not ranked:
         return []
-    _, _, v, option = min((state.excess_after(v, o), delta, v, o) for delta, v, o in ranked)
+    repairs = []
+    for delta, v, option in ranked:
+        state.check_time()
+        repairs.append((state.excess_after(v, option), delta, v, option))
+    _, _, v, option = min(repairs)
     return [(v, option)]
 
 
@@ -446,6 +475,7 @@ def _allowed_moves(
         )
         radios = {worst, *costly[:_REPAIRERS]}
     for v in sorted(radios):
+        state.check_time()
         current, costs = state.plan[v], state.marginal[v]
         for option, cost in enumerate(costs):
             delta = cost - costs[current]

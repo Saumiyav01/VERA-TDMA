@@ -18,7 +18,6 @@ from ..scheduling.dsatur import dsatur_color
 
 STATUS_EXACT = "EXACT"
 STATUS_BOUNDED = "BOUNDED"
-_TIME_CHECK_INTERVAL = 256
 
 
 class _BudgetExceeded(Exception):
@@ -109,8 +108,8 @@ def solve_exact(
             if (
                 max_search_nodes is not None and explored - clique_steps > max_search_nodes
             ) or (
+                # Checked at every step: a step costs far more than reading the clock.
                 deadline is not None
-                and explored % _TIME_CHECK_INTERVAL == 0
                 and perf_counter() > deadline
             ):
                 raise _BudgetExceeded

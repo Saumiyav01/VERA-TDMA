@@ -21,7 +21,7 @@ from ..config import AppConfig
 from ..ordering import natural_sort_key
 from ..rrm.channels import IsolationTable, load_table
 from ..rrm.interference import InterferenceGraph, PathLossModel
-from ..rrm.model import RrmWeights, SitePlan
+from ..rrm.model import RrmWeights, SitePlan, utc
 from .node import Node, exact_value
 
 MANIFEST_SCHEMA = "vera-tdma-manifest/1"
@@ -99,7 +99,8 @@ def build_rrm_manifest(
     """Return the manifest of an RRM run: everything that goes in, nothing that comes out.
 
     The clock can end a search early, so two runs with one manifest may still
-    publish different plans. The result says when that happened.
+    publish different plans. The result says when that happened. ``now`` must be
+    UTC, so that one instant has a single spelling.
     """
     data = site.to_dict()
     interference = InterferenceGraph({}, model).metadata()
@@ -109,7 +110,7 @@ def build_rrm_manifest(
         "site_id": site.site_id,
         "site_sha256": canonical_sha256(data),
         "rssi_sha256": canonical_sha256(data["measured_rssi_qdbm"]),
-        "now": now.isoformat(),
+        "now": utc(now, "now").isoformat(),
         "region": site.region,
         # A table's version is the hash of its content, so it cannot go stale.
         "tables_sha256": {

@@ -2,7 +2,7 @@
 
 Usage (from the project root)::
 
-    python benchmarks/scale.py [--sizes 100 250 500] [--family dense_random] [--seed 0]
+    python benchmarks/scale.py [--sizes 100 250 500] [--family dense_random] [--seed 0 1]
 
 The stages are timed by wrapping the functions ``build_result`` calls, so this
 always measures the production pipeline rather than a copy of it. Notes:
@@ -124,13 +124,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sizes", type=int, nargs="+", default=[100, 250, 500])
     parser.add_argument("--family", choices=sorted(FAMILIES), default="dense_random")
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, nargs="+", default=[0])
     args = parser.parse_args()
 
     for n in args.sizes:
-        row = measure(args.family, n, args.seed)
-        append_row(row)
-        print(", ".join(f"{key}={value}" for key, value in row.items()), flush=True)
+        for seed in args.seed:
+            row = measure(args.family, n, seed)
+            append_row(row)
+            print(", ".join(f"{key}={value}" for key, value in row.items()), flush=True)
 
 
 if __name__ == "__main__":

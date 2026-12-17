@@ -199,7 +199,7 @@ class ThousandNodeBudgetTests(unittest.TestCase):
         with patch("vera_tdma.optimization.kempe.monotonic", side_effect=clock):
             result = kempe_refine(self.conflict, self.coloring, deadline=50)
         self.assertTrue(result.budget_exhausted)
-        self.assertEqual(result.attempted_swaps, 50)
+        self.assertEqual(result.attempted_swaps, 49)  # the first check precedes the swaps
         self.assertTrue(verify_schedule(self.nodes, result.coloring).valid)
 
 

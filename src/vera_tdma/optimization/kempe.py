@@ -69,6 +69,9 @@ def kempe_refine(
         slots = sorted(set(colors))
         if lower_bound is not None and len(slots) <= lower_bound:
             break
+        if deadline is not None and monotonic() >= deadline:
+            budget_exhausted = True  # preparing a round takes long on large networks
+            break
         blocked = BlockedNodes(graph, colors)
         for first, second, component in _swaps(blocked.neighbors_by_color, colors, slots):
             if deadline is not None and monotonic() >= deadline:
