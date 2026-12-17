@@ -53,8 +53,7 @@ python -m pip install -e ".[dev,fast,cpsat]"
 
 **In scope:** computing a plan from a file, on a controller or workstation (x86, Linux
 or Windows), not on an access point. RRM runs on tri-band sites with 80 to 100 access
-points used 132 to 203 MiB of memory at their peak. Time and memory were measured on
-Windows only.
+points used 132 to 203 MiB of memory at their peak.
 
 **Out of scope:**
 
@@ -98,7 +97,8 @@ Measured on 2026-12-17 on an i5-12450H laptop with 16 GB RAM, Windows 11 and Pyt
 3.12.5, **on battery power**, with the code the logs call `e317771-dirty`. Ranges are
 minimum to maximum. The raw rows are in [benchmarks/log.csv](benchmarks/log.csv) and
 [benchmarks/log_rrm.csv](benchmarks/log_rrm.csv), and the conditions and per-seed
-results in [docs/VERIFICATION.md](docs/VERIFICATION.md#measurements).
+results in [docs/VERIFICATION.md](docs/VERIFICATION.md#measurements). Time and memory
+were measured on Windows only.
 
 ### TDMA
 
@@ -119,7 +119,10 @@ slot above it.
 
 Three tri-band sites: offices with 80 and 100 access points and an auditorium with 80
 (240 to 300 radios), three runs each. "Solver" excludes loading OR-Tools, which took
-0.5 to 1.4 s; "Total" includes it.
+0.5 to 1.4 s; "Total" includes it. Peak memory is the peak resident memory (RSS) of
+the whole process as reported by the operating system (`PeakWorkingSetSize` from
+`GetProcessMemoryInfo`), so it includes native memory such as that of OR-Tools, which
+Python's `tracemalloc` would miss.
 
 | Solver | Budget | Solver, s | Verifier, s | Total, s | Peak memory, MiB |
 | --- | --- | --- | --- | --- | --- |
@@ -133,7 +136,23 @@ always runs to the end, whatever the budget. In 14 of the 18 tabu and CP-SAT run
 2 s it used up the budget, and the result was the greedy plan. CP-SAT with 10 s lowered
 the cost by 30 to 41 % compared with greedy. Set `--budget-seconds 10` or more.
 
+100 access points (300 radios) is the largest RRM site measured; time and memory beyond
+that are unknown. At all the sizes above, and beyond, CP-SAT improves neighborhoods of
+the plan and does not solve the whole site.
+
 ## Checking it yourself
+
+Five invariants, each tested in [tests/test_invariants.py](tests/test_invariants.py).
+All 15 tests and the code lines are in
+[docs/VERIFICATION.md](docs/VERIFICATION.md#verification-invariants).
+
+| Invariant | Main test |
+| --- | --- |
+| Scheduler and verifier agree at exactly the range limit | `test_boundary_policy_is_identical_in_scheduler_and_verifier` |
+| Three conflict graphs are equal, compared as sets of `(min, max)` index pairs, not with `nx.is_isomorphic` | `test_an_isomorphic_but_different_conflict_graph_is_rejected` |
+| YAML and JSON input give the same manifest hash | `test_yaml_and_json_inputs_give_the_same_tdma_manifest_hash` |
+| Times must be UTC; an AFC grant ends exactly at its expiry | `test_a_grant_is_valid_strictly_before_its_expiry` |
+| The tabu search stops within one candidate of its deadline | `test_tabu_stops_within_one_candidate_of_the_deadline` |
 
 ```
 pytest tests/test_invariants.py
@@ -305,6 +324,9 @@ success lines are printed only after the independent verifier returns valid.
 > - **CP-SAT:** whole sites are solved, with a possible proof of optimality, only up to
 >   25 radios counted over all bands. On larger sites CP-SAT improves parts of the plan
 >   and proves nothing about the whole.
+> - **Time budget:** it does not limit the greedy stage. The worst tabu run, 3.78 s on a
+>   budget of 2 s (89 % over), comes from preparing the site and running greedy to the
+>   end before the tabu loop first checks the clock, not from a slow tabu move.
 > - **Verifier:** it shares the channel tables and the interference model with the
 >   solvers, so it cannot find an error in those.
 > - **Rules:** only the US channel tables exist. A passed check is not a certification.
@@ -326,7 +348,7 @@ python -m vera_tdma rrm --site site.json --solver tabu --output plan.json
 | `--isolation` | Chassis isolation: a packaged SKU, or the path of a YAML file like `isolation_default.yaml` |
 | `--solver` | `greedy`, `tabu` (default), or `cpsat`: the tabu search, then CP-SAT |
 | `--budget-seconds` | Time for the solver (default 2.0, [too short for large sites](#measured-performance)). The greedy stage always completes; loading OR-Tools and verifying come on top |
-| `--now` | Time at which radar and AFC rules apply, ISO 8601 with a time zone (default: the current time) |
+| `--now` | Time at which radar and AFC rules apply, ISO 8601 with a time zone (default: the current time). A time without a time zone is rejected with an error, on the command line (`test_usage_errors_exit_with_2`) and as a naive `datetime` in Python (`test_every_entry_point_refuses_a_time_that_is_not_utc`) |
 | `--output` | Write the plan as JSON, only if one is published |
 | `--html-report` | Write the plan as one self-contained HTML page, only if one is published |
 
