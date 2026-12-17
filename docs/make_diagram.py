@@ -1,6 +1,8 @@
-"""Draw the animated TDMA overview of the README as an SVG file.
+"""Draw the TDMA overview of the README: an animated SVG file and a still per scene.
 
     python docs/make_diagram.py [--output docs/assets/vera_pipeline.svg]
+
+The stills are written next to it as vera_pipeline_1.svg to vera_pipeline_5.svg.
 
 Links, conflicts, slots and the verdict are computed by the planner itself, so the
 picture shows what the code does. Only the standard library is needed besides
@@ -43,20 +45,29 @@ LINK, TWO_HOP, GOOD, BAD = "#9da7b3", "#e76624", "#2fbf4a", "#eb6263"
 SLOT_COLORS = ["#338ced", "#00a888", "#d28e05", "#e24d8b", "#9887ef", "#0aac23"]
 
 # End of each scene in seconds. Step 2 has two scenes: links, then conflicts.
-NODES_END, LINKS_END, CONFLICTS_END, SLOTS_END, LOOP = 1.5, 2.8, 4.6, 6.4, 10.0
-FADE = 0.25
+NODES_END, LINKS_END, CONFLICTS_END, SLOTS_END, LOOP = 3.0, 6.0, 10.5, 15.0, 22.0
+SCENES = (NODES_END, LINKS_END, CONFLICTS_END, SLOTS_END, LOOP)
+FADE = 0.3
 BENDS = (0, 0.2, -0.2, 0.35, -0.35)  # choices for a two-hop line, to avoid other nodes
 
 
 class Drawing:
-    """Collects groups that are visible for part of the loop."""
+    """Collects groups that are visible for part of the loop.
 
-    def __init__(self):
+    With ``scene_end``, only those of the scene that ends then, without animation.
+    """
+
+    def __init__(self, scene_end=None):
+        self.scene_end = scene_end
         self.styles = []
         self.body = []
 
     def group(self, start, end, parts, still=False):
         """Show ``parts`` from ``start`` to ``end``; ``still``: also without motion."""
+        if self.scene_end is not None:
+            if start < self.scene_end <= end:
+                self.body.append(f"<g>{''.join(parts)}</g>")
+            return
         name = f"g{len(self.styles)}"
         at = lambda seconds: f"{100 * seconds / LOOP:.2f}%"
         frames = [f"0%{{opacity:{int(start == 0)}}}"]
@@ -145,7 +156,7 @@ def check(y, title, detail):
     ]
 
 
-def draw():
+def draw(scene_end=None):
     graph = build_communication_graph(NODES, RANGE_M)
     conflicts = build_conflict_graph(graph)
     slots, count = dsatur_color(conflicts)
@@ -158,7 +169,7 @@ def draw():
     two_hop = [pair for pair in conflicts.edges if not graph.has_edge(*pair)]
     total = conflicts.number_of_edges()
 
-    d = Drawing()
+    d = Drawing(scene_end)
     reach = RANGE_M * SCALE
     centers = [place(node) for node in NODES]
     d.group(0, NODES_END, [
@@ -235,15 +246,16 @@ def draw():
         f"two-hop conflicts; a DSATUR schedule with {count} slots; and the separate verifier, "
         "which passes it."
     )
+    style = f"""<style>@media (prefers-reduced-motion:no-preference){{
+{chr(10).join(d.styles)}
+}}</style>
+"""
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" \
 width="{WIDTH}" height="{HEIGHT}" role="img" aria-labelledby="t s" \
 font-family="-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
 <title id="t">How VERA-TDMA plans and checks a slot assignment</title>
 <desc id="s">{escape(summary)}</desc>
-<style>@media (prefers-reduced-motion:no-preference){{
-{chr(10).join(d.styles)}
-}}</style>
-<clipPath id="area"><rect x="1" y="86" width="{WIDTH - 2}" height="324"/></clipPath>
+{style if d.styles else ""}<clipPath id="area"><rect x="1" y="86" width="{WIDTH - 2}" height="324"/></clipPath>
 <rect x=".5" y=".5" width="{WIDTH - 1}" height="{HEIGHT - 1}" rx="10" fill="{BACKGROUND}" \
 stroke="{LINE}"/>
 <g fill="none" stroke-linecap="round" stroke-linejoin="round">
@@ -258,8 +270,10 @@ def main():
     parser.add_argument("--output", type=Path, default=OUTPUT)
     output = parser.parse_args().output
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(draw(), encoding="utf-8", newline="\n")
-    print(f"{output}: {output.stat().st_size / 1024:.1f} KiB")
+    stills = [output.with_stem(f"{output.stem}_{i}") for i in range(1, len(SCENES) + 1)]
+    for path, scene_end in [(output, None), *zip(stills, SCENES, strict=True)]:
+        path.write_text(draw(scene_end), encoding="utf-8", newline="\n")
+        print(f"{path}: {path.stat().st_size / 1024:.1f} KiB")
 
 
 if __name__ == "__main__":

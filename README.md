@@ -76,6 +76,21 @@ coordinates -> communication_graph -> conflict_graph -> dsatur -> optimization -
 
 *Nine example nodes: (1) positions and range, (2) links and two-hop conflicts, (3) slot numbers from DSATUR, (4) the separate verifier's checks before publishing.*
 
+<details>
+<summary>Show each step as a still picture</summary>
+
+<img src="docs/assets/vera_pipeline_1.svg" width="480" alt="1. Nodes: nine positions with their 500 m range">
+
+<img src="docs/assets/vera_pipeline_2.svg" width="480" alt="2. Links: 11 pairs of nodes in range of each other">
+
+<img src="docs/assets/vera_pipeline_3.svg" width="480" alt="2. Conflicts: 11 one-hop and 12 two-hop pairs never share a slot">
+
+<img src="docs/assets/vera_pipeline_4.svg" width="480" alt="3. Slots: DSATUR uses 5 slots, the proven minimum here">
+
+<img src="docs/assets/vera_pipeline_5.svg" width="480" alt="4. Verifier: range limit, conflict sets and slots pass; a failure publishes the verified baseline or nothing">
+
+</details>
+
 RRM has the same last two steps, with a site file as input and a channel solver in
 the middle. The inputs and outputs of each stage are in
 [docs/VERIFICATION.md](docs/VERIFICATION.md#pipeline).
