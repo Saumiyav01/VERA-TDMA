@@ -72,6 +72,10 @@ coordinates -> communication_graph -> conflict_graph -> dsatur -> optimization -
                 (500 m by default)     hops apart        schedule  if possible     coordinates     or withhold
 ```
 
+<img src="docs/assets/vera_pipeline.svg" width="480" alt="Animation in four steps: nodes with their range, links and two-hop conflicts, slot numbers, and the checks of the separate verifier">
+
+*Nine example nodes: (1) positions and range, (2) links and two-hop conflicts, (3) slot numbers from DSATUR, (4) the separate verifier's checks before publishing.*
+
 RRM has the same last two steps, with a site file as input and a channel solver in
 the middle. The inputs and outputs of each stage are in
 [docs/VERIFICATION.md](docs/VERIFICATION.md#pipeline).
